@@ -2358,13 +2358,43 @@ async function teamCall(body){
   return res.json();
 }
 
+/* Signed personal dashboard links (2026-11-30). The dashboard's scripts only
+   let a mentee read or save their own page when the link carries k, the
+   signature the hub sync script mints for that RepID (coach key required).
+   The roster's "dashboard ↗" uses it when it's here, so a coach can copy the
+   real link; without one the plain ?rep= link still opens for a coach,
+   because the dashboard then uses this browser's coach key. */
+let REP_LINKS = {};
+async function repLinksLoad(){
+  if(!syncOn() || !TEAM.key || !Array.isArray(TEAM.rows) || !TEAM.rows.length) return;
+  try{
+    const out = await (await syncPost(JSON.stringify({action:"repLinks", key:TEAM.key, repIds:TEAM.rows.map(r => String(r.RepID))}))).json();
+    if(!out.ok){ console.warn("signed links unavailable:", out.error || out.why); return; }
+    REP_LINKS = {};
+    for(const l of out.links || []) if(!l.revoked && l.url) REP_LINKS[l.repId] = l.url;
+    render();
+  }catch(e){ console.warn("signed links unavailable", e); }
+}
+function repLink(repId, tab){
+  const base = REP_LINKS[String(repId)] || ("https://allinalan.github.io/sna-dashboard/?rep=" + encodeURIComponent(String(repId)));
+  return base + (tab ? "&tab=" + tab : "");
+}
+/* a key just went in: share again. Unsent edits go up first (a moved copy
+   then gets the usual "both of you edited" prompt) rather than being
+   overwritten by a pull. */
+function syncResume(){
+  if(!syncOn()) return;
+  SYNC_LOCKED = ""; dismissToast("sync");
+  if(OTHER_EDITS || CI_JOURNAL.length) scheduleSync(); else pull();
+}
+
 async function teamLoad(){
   if(TEAM.loading || !TEAM.key) return;
   TEAM.loading = true; TEAM.loadSince = Date.now(); TEAM.err = ""; render();
   swLoad();   // the switches don't need the roster — ask for both at once (they used to wait for it, +2 s)
   try{
     const out = await teamCall({action: "coachRoster"});
-    if(out.ok){ TEAM.rows = out.reps; TEAM.coaches = out.coaches || []; TEAM.payPresets = out.payPresets || {}; TEAM.programEdit = out.programEdit === true; }
+    if(out.ok){ TEAM.rows = out.reps; TEAM.coaches = out.coaches || []; TEAM.payPresets = out.payPresets || {}; TEAM.programEdit = out.programEdit === true; repLinksLoad(); }
     else if(out.error === "bad key"){
       TEAM.key = ""; localStorage.removeItem("sna_coach_key");
       TEAM.err = "That key wasn't right — ask Alan for the current one.";
@@ -2771,9 +2801,9 @@ function teamRowHtml(r){
     <td>${coachCellHtml(r)}</td>
     <td class="no-print no-export">${repSwCell(r)}</td>
     <td class="no-print no-export"><a class="btn sm" target="_blank" rel="noopener"
-        href="https://allinalan.github.io/sna-dashboard/?rep=${esc(r.RepID)}">dashboard ↗</a>
+        href="${esc(repLink(r.RepID))}" title="${REP_LINKS[String(r.RepID)] ? "their signed personal link: copy it to send it" : "unsigned: opens with your coach key"}">dashboard ↗</a>
       <div style="margin-top:6px"><a class="btn sm" target="_blank" rel="noopener"
-        href="https://allinalan.github.io/sna-dashboard/?rep=${esc(r.RepID)}&amp;tab=skills"
+        href="${esc(repLink(r.RepID, "skills"))}"
         title="their 1–10 self ratings across the 137 skills">skillset ↗</a></div>${
       r.OnRoster ? `<div style="margin-top:6px"><a href="#" data-repactive="${esc(r.RepID)}" data-to="${r.Active ? 0 : 1}"
         style="font-size:12px;color:${r.Active ? "var(--ink-faint)" : "var(--accent)"}">${r.Active ? "mark former" : "reactivate"}</a></div>` : ""}</td>
@@ -3216,12 +3246,14 @@ document.addEventListener("click", async e => {
     if(!v.trim()) return;
     TEAM.key = v.trim(); localStorage.setItem("sna_coach_key", TEAM.key);
     TEAM.rows = null; ASSIGN.rows = null; SCRIPTS.lib = null; SCRIPTS.err = ""; MONEY.entries = null; MONEY.err = ""; teamLoad();
+    syncResume();
   }
   if(kind === "reload"){ TEAM.rows = null; teamLoad(); }
   if(kind === "swretry"){ TEAM.sw = null; TEAM.swErr = ""; swLoad(); }
   if(kind === "former"){ UI.teamFormer = !UI.teamFormer; render(); }
   if(kind === "lock"){
     TEAM.key = ""; TEAM.rows = null; ASSIGN.rows = null; SCRIPTS.lib = null; SCRIPTS.form = null; MONEY.entries = null; MONEY.err = ""; localStorage.removeItem("sna_coach_key");
+    REP_LINKS = {}; SYNC_LOCKED = "nokey"; if(syncOn()) syncStatus("not shared — enter the coach key on Mentees", "warn");
     render(); toast("Key forgotten on this device");
   }
 });
@@ -6847,17 +6879,41 @@ function renderBusiness(){
    Sheet and a small Apps Script Web App reads and writes it. Same shape as
    the mentee dashboard's script. Setup is in README.md → "Turning on sync".
 
-   Reads are a plain GET. Writes POST with Content-Type text/plain on purpose:
+   Reads and writes both POST, with Content-Type text/plain on purpose:
    anything else makes the browser send a CORS preflight, which Apps Script
    web apps don't answer.
+
+   The shared copy answers only to the COACH KEY (2026-11-30) — the one the
+   Mentees tab asks for once and this browser keeps. It travels in the POST
+   body, never in a URL. Without it (or if the script refuses it) the hub
+   keeps working on this computer, says so on the status line and in one
+   toast, and sends nothing until a key is entered; nothing typed is lost.
    ═══════════════════════════════════════════════════════════════════════════ */
 const SYNC = {
   url:   "https://script.google.com/macros/s/AKfycbyw7ngyqNuO9AHQnCeb1paTfoDRWX1sTkJMlhC2zB9BKDuo_O-SF9XWke2e1QiA_Y9A/exec",
          // ↑ Apps Script web app (SNA Hub Sync). Redeploy a NEW VERSION there
          //   after editing the .gs, or it keeps serving the old code.
-  token: "sharpninja",// must match TOKEN in SharpNinja-Hub-Sync.gs
   pollMs: 25000
 };
+let SYNC_LOCKED = "";   // "" · "nokey" · "refused": why the shared copy isn't being used right now
+function syncLocked(why){
+  const was = SYNC_LOCKED;
+  SYNC_LOCKED = why;
+  syncStatus(why === "refused" ? "not shared — the shared copy refused this key" : "not shared — enter the coach key on Mentees", "warn");
+  if(was !== why)   /* once per change, never on every poll */
+    toast(why === "refused"
+      ? "The shared copy refused this coach key, so your changes are saved on this computer only. Check the key with Alan."
+      : "The shared copy needs the coach key now. Enter it once on the Mentees tab; until then your changes stay on this computer.",
+      {err:true, key:"sync"});
+}
+function syncPost(body){
+  return fetch(SYNC.url, {
+    method: "POST",
+    headers: {"Content-Type": "text/plain;charset=utf-8"},   // keeps it a simple request — no preflight
+    cache: "no-store",
+    body
+  });
+}
 
 const syncOn = () => !!SYNC.url;
 let REV = Number(localStorage.getItem(STORE_KEY + ":rev") || 0);
@@ -6899,10 +6955,13 @@ function ago(iso){
 /* ── pull ─────────────────────────────────────────────────────────────── */
 async function pull(quiet){
   if(!syncOn()) return;
+  if(!TEAM.key){ syncLocked("nokey"); return; }
   try{
-    const res = await fetch(SYNC.url + "?token=" + encodeURIComponent(SYNC.token) + "&t=" + Date.now());
+    const res = await syncPost(JSON.stringify({action:"read", key:TEAM.key, _t:Date.now()}));
     const body = await res.json();
+    if(body.error === "unauthorized"){ syncLocked("refused"); return; }
     if(!body.ok) throw new Error(body.error || "refused");
+    if(SYNC_LOCKED){ SYNC_LOCKED = ""; dismissToast("sync"); }
     REMOTE = {rev:body.rev, by:body.by, updated:body.updated};
 
     if(body.rev > REV && body.data){
@@ -6946,16 +7005,17 @@ function scheduleSync(){
 }
 async function push(attempt){
   if(!syncOn() || PUSHING) return;
+  if(!TEAM.key){ PENDING = false; syncLocked("nokey"); return; }   // the edit is already in localStorage; it goes up once a key is in
   PUSHING = true; PENDING = false;
   const sentMarks = CI_JOURNAL.length, sentOther = OTHER_EDITS;   // what this push carries — edits can land while it's in flight
   try{
     const sent = LAST_SENT = JSON.stringify(DATA);                 // and exactly what went up — DATA can change while it's in flight
-    const res = await fetch(SYNC.url, {
-      method: "POST",
-      headers: {"Content-Type": "text/plain;charset=utf-8"},   // keeps it a simple request — no preflight
-      body: `{"token":${JSON.stringify(SYNC.token)},"baseRev":${Number(REV) || 0},"by":${JSON.stringify(whoAmI())},"data":${sent}}`
-    });
+    const res = await syncPost(`{"action":"save","key":${JSON.stringify(TEAM.key)},"baseRev":${Number(REV) || 0},"by":${JSON.stringify(whoAmI())},"data":${sent}}`);
     const body = await res.json();
+    /* refused: no retry — the same key would be refused again. The edits stay
+       counted (OTHER_EDITS / CI_JOURNAL), so they go up after a key is entered. */
+    if(body.error === "unauthorized"){ syncLocked("refused"); return; }
+    if(SYNC_LOCKED){ SYNC_LOCKED = ""; dismissToast("sync"); }
     if(body.conflict){
       REMOTE = {rev:body.rev, by:body.by, updated:body.updated};
       /* The Sheet already holds exactly what this push sent? Then it's our

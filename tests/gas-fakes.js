@@ -1,6 +1,6 @@
-// In-memory stand-ins for the Apps Script services SNA-Money.gs uses, so the
-// backend runs under node — for tests/money-backend.test.js and for
-// tools/dev-server.js.
+// In-memory stand-ins for the Apps Script services SNA-Money.gs and
+// SharpNinja-Hub-Sync.gs use, so the backends run under node — for
+// tests/money-backend.test.js, tests/hub-sync.test.js and tools/dev-server.js.
 //
 // The fake sheet copies the Sheets behaviours that have broken this repo
 // before (hub sync PRs #14 and #15): setValues() runs any string that starts
@@ -22,6 +22,13 @@ function makeGas(opts){
                  driveDown:"",                      // a message here makes DriveApp's lookups throw it
                  logs:[],                           // what the script wrote to console (Apps Script's Executions log)
                  maxRows:o.maxRows || 1000};        // a new tab's size, as in Sheets; writing past it throws
+  const a1 = ref => {                        // "B4" or "A1:B4" -> [row, col, rows, cols]
+    const m = String(ref).match(/^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
+    if(!m) throw new Error("Range not found: " + ref);
+    const col = t => t.split("").reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
+    const r1 = +m[2], c1 = col(m[1]), r2 = m[4] ? +m[4] : r1, c2 = m[3] ? col(m[3]) : c1;
+    return [r1, c1, r2 - r1 + 1, c2 - c1 + 1];
+  };
   const newId = prefix => prefix + String(++state.seq).padStart(4, "0") + "Zx9";
 
   class Range {
@@ -44,6 +51,8 @@ function makeGas(opts){
     }
     setValue(v){ this.sheet.put(this.row, this.col, v); return this; }
     setNumberFormat(f){ this.each((r, c) => this.sheet.formats.set(r + ":" + c, f)); return this; }
+    setFontWeight(){ return this; }
+    clearContent(){ this.each((r, c) => this.sheet.cells.delete(r + ":" + c)); return this; }
     setNumberFormats(grid){
       if(!this.fits(grid)) throw new Error("The number formats do not match the range.");
       this.each((r, c, i, j) => this.sheet.formats.set(r + ":" + c, grid[i][j]));
@@ -70,6 +79,7 @@ function makeGas(opts){
     setName(n){ this.name = n; return this; }
     getRange(row, col, rows, cols){
       if(state.failSheet[this.name]) throw new Error(state.failSheet[this.name]);
+      if(typeof row === "string") [row, col, rows, cols] = a1(row);           // "B4" or "A1:B4" (the hub sync script)
       const n = rows === undefined ? 1 : rows;
       if(row + n - 1 > this.maxRows) throw new Error("The coordinates of the range are outside the dimensions of the sheet.");
       return new Range(this, row, col, n, cols === undefined ? 1 : cols);
@@ -79,6 +89,7 @@ function makeGas(opts){
     getLastRow(){ let m = 0; for(const k of this.cells.keys()) m = Math.max(m, Number(k.split(":")[0])); return m; }
     getLastColumn(){ let m = 0; for(const k of this.cells.keys()) m = Math.max(m, Number(k.split(":")[1])); return m; }
     setFrozenRows(n){ this.frozen = n; return this; }
+    setColumnWidth(){ return this; }
   }
 
   class Spreadsheet {
@@ -146,10 +157,16 @@ function makeGas(opts){
       return signed(Buffer.from(s, "base64"));
     },
     base64Encode(bytes){ return unsigned(bytes).toString("base64"); },
-    computeDigest(alg, bytes){
+    Charset:{UTF_8:"UTF_8"},
+    computeDigest(alg, bytes){                                                  // bytes, or a string (+ charset)
       if(alg !== "SHA_256") throw new Error("the fake only digests SHA_256");
-      return signed(crypto.createHash("sha256").update(unsigned(bytes)).digest());
+      return signed(crypto.createHash("sha256").update(typeof bytes === "string" ? Buffer.from(bytes, "utf8") : unsigned(bytes)).digest());
     },
+    computeHmacSha256Signature(value, key){                                     // the (string, string, charset) form
+      if(typeof value !== "string" || typeof key !== "string") throw new Error("the fake only signs strings");
+      return signed(crypto.createHmac("sha256", Buffer.from(key, "utf8")).update(Buffer.from(value, "utf8")).digest());
+    },
+    base64EncodeWebSafe(bytes){ return unsigned(bytes).toString("base64").replace(/\+/g, "-").replace(/\//g, "_"); },
     newBlob(bytes, mime, name){
       let n = name;
       return {getBytes:() => bytes.slice(), getContentType:() => mime, getName:() => n, setName(v){ n = v; return this; }};
@@ -187,9 +204,9 @@ function makeGas(opts){
 function loadGs(file, globals){
   const src = fs.readFileSync(file, "utf8");
   const names = Object.keys(globals);
-  const api = new Function(...names, src + "\n;return {doGet, doPost};")(...names.map(n => globals[n]));
+  const api = new Function(...names, src + "\n;return {doGet, doPost, setup:typeof setup === 'function' ? setup : null};")(...names.map(n => globals[n]));
   api.call = body => JSON.parse(api.doPost({postData:{contents:JSON.stringify(body)}}).getContent());
-  api.get = () => JSON.parse(api.doGet({parameter:{}}).getContent());
+  api.get = params => JSON.parse(api.doGet({parameter:params || {}}).getContent());
   return api;
 }
 

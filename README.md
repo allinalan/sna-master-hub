@@ -243,15 +243,19 @@ and just moves on. Until this was added, that retry read "Ben saved changes whil
 were editing" on Ben's own screen — the hub only knows names, not tabs, so it couldn't
 tell Ben from Ben.
 
-**Who may read and write the shared copy** (2026-11-30). The page and the script are
-public, so neither holds a secret; the old shared word in the page source is no longer
-read. The script's **Script properties** hold them:
+**Who may read and write the shared copy** (2026-11-30, SNA auth v2). The page and the
+script are public, so neither holds a secret; the old shared word in the page source is no
+longer read. The rules are the `SNA_AUTH` block in `SharpNinja-Hub-Sync.gs`, the same text
+as in the dashboard's Skills script and the SharpNinja check-in script
+(`tests/sna-auth.test.js` pins its hash). The script's **Script properties** hold the
+secrets (names here, values only in Project Settings):
 
 | Property | What it is |
 |---|---|
-| `COACH_KEY` | the coach key (the value the Mentees tab asks for; the Money script keeps the same as `MONEY_KEY`) |
-| `REP_LINK_SECRET` | 32+ random characters, the **same value** as in the dashboard's Skills script; it signs the mentees' personal dashboard links |
-| `REP_LINKS_REVOKED` | optional: comma-separated RepIDs whose links are refused |
+| `COACH_KEY` | the coach key: 22+ characters of random base64url (128 bits). The value the Mentees tab asks for; the Money script keeps the same as `MONEY_KEY`. A shorter or plainer value turns coach access off. |
+| `REP_LINK_SECRET` | 43+ random characters (256 bits), the **same value** as in the Skills and check-in scripts; it signs the mentees' personal links |
+| `REP_LINK_SECRET_PREV`, `REP_LINK_SECRET_PREV_UNTIL` | only during a rotation: the old secret and the last day (yyyy-mm-dd) it still verifies |
+| `REP_LINK_REGISTRY_ID` | the private "SNA Rep Links" sheet (the check-in script's `setupRepLinks()` makes it): each mentee's link version, and Revoked=Y |
 
 - **GET** (anyone): the calendar's dates, times, topics, presenters, tracks, status and call
   ids, the topic tiers, the default call time, the copy's `rev`, and per call only its
@@ -260,17 +264,24 @@ read. The script's **Script properties** hold them:
   No notes, no planning alternates, no RepIDs, no check-in squares or roll marks.
 - **POST `read` with the coach key**: the whole copy. **`save`** (coach key only) replaces it,
   with the same `baseRev` conflict check and script lock as before.
-- **POST `read` with a mentee's signed link** (`rep`, `k`): the public calendar plus that
-  mentee's own check-in squares and roll marks, nobody else's.
-- **POST `repLinks`** (coach key, `repIds`): a signed link per mentee
-  (`?rep=<RepID>&k=<sig>`, `sig` = HMAC-SHA256 of `rep:<RepID>`, base64url, 32 characters).
-  The Mentees roster's **dashboard ↗** / **skillset ↗** buttons use it, so the link you copy
-  there is the one to send.
-- Anything else answers `{"ok":false,"error":"unauthorized"}` and writes nothing.
+- **POST `read` with a mentee's link** (`rep`, `k`): the public calendar plus that mentee's
+  own check-in squares and roll marks, nobody else's.
+- **POST `repLinks`** (coach key, `repIds`): a fresh personal link per mentee,
+  `https://allinalan.github.io/sna-dashboard/?rep=<RepID>#k=<v>.<e>.<sig>`: `v` the
+  mentee's link version, `e` the last day (120 days on), `sig` HMAC-SHA256 of
+  `sna-link-v2|RepID|v|e`. The token is after `#`, so it never reaches a server or a
+  Referer. The Mentees roster's **dashboard ↗** / **skillset ↗** buttons use it, so the link
+  you copy there is the one to send. A revoked mentee gets no link.
+- **new link** on the roster retires every earlier link of that one mentee (the check-in
+  script's `repLink` reissue) and copies the new one. Revoking is the registry sheet's
+  Revoked column (Y). The Skills and hub scripts follow either change within a minute.
+- Wrong coach keys and bad links are counted (CacheService): 20 different wrong keys in 15
+  minutes pause coach access for 15 minutes, said as "locked", never as a wrong key.
+- Anything else answers `{"ok":false,"error":"unauthorized","why":<reason>}` and writes nothing.
 
-Tests: `node tests/hub-sync.test.js` (the script) and `node tests/sync-auth.test.js` (the
-page's pull/push: key only in the POST body, no key = nothing sent, a refusal said once
-and never retried on its own).
+Tests: `node tests/sna-auth.test.js` (the auth block), `node tests/hub-sync.test.js` (the
+script) and `node tests/sync-auth.test.js` (the page: key only in the POST body, no key =
+nothing sent, a refusal said once and never retried on its own, the roster's links).
 
 ### Testing where the cursor goes
 

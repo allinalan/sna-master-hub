@@ -95,6 +95,33 @@ const cases = [
   }],
 ];
 
+/* ── the roster's personal links (SNA auth v2): read off the page source ── */
+cases.push(
+  ["the roster's links come from repLinks and are never built or logged with a token here", async () => {
+    assert.ok(/action:"repLinks", key:TEAM\.key/.test(src), "links are minted by the hub script with the coach key");
+    assert.ok(!/[?&]k=/.test(src.replace(/\/\*[\s\S]*?\*\//g, "")), "a k= query parameter is built somewhere");
+    assert.ok(!/console\.(log|warn)\([^)]*REP_LINKS\[/.test(src), "a signed link is logged");
+  }],
+  ["'new link' reissues through the check-in script with the coach key, after a confirm, and keeps the answer's link", async () => {
+    const i = src.indexOf("async function repReissue(");
+    assert.ok(i > 0);
+    const fn = src.slice(i, i + 900);
+    assert.ok(/confirm\(/.test(fn) && /teamCall\(\{action: "repLink", repId: String\(repId\), op: "reissue"/.test(fn));
+    assert.ok(/REP_LINKS\[String\(repId\)\] = out\.link\.url/.test(fn));
+    assert.ok(/data-repreissue=/.test(src));
+  }],
+  ["a paused or unset coach key is said in words and does not wipe the key", async () => {
+    assert.ok(/function teamErrText\(out\)/.test(src));
+    const i = src.indexOf("async function teamLoad(");
+    const fn = src.slice(i, i + 900);
+    assert.ok(/TEAM\.err = teamErrText\(out\)/.test(fn));
+    assert.ok(/out\.error === "bad key"\)\{\s*TEAM\.key = ""/.test(fn), "only 'bad key' forgets the key");
+  }],
+  ["links off the hub leave no Referer", async () => {
+    assert.ok(/<meta name="referrer" content="no-referrer">/.test(src));
+  }]
+);
+
 (async () => {
   let failed = 0;
   for(const [name, fn] of cases){

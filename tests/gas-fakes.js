@@ -195,8 +195,16 @@ function makeGas(opts){
   };
   const Logger = {log(){}};
   const console = {error:(...a) => state.logs.push(a.join(" ")), log:(...a) => state.logs.push(a.join(" "))};
+  /* the script cache (SNA auth v2 reads the link registry and counts wrong guesses in it) */
+  state.cache = new Map();
+  const cacheObj = {
+    get:k => { const e = state.cache.get(k); return e && e.until > Date.now() ? e.v : null; },
+    put(k, v, s){ state.cache.set(k, {v:String(v), until:Date.now() + (s || 600) * 1000}); },
+    remove:k => { state.cache.delete(k); }
+  };
+  const CacheService = {getScriptCache:() => cacheObj};
 
-  return {globals:{SpreadsheetApp, DriveApp, PropertiesService, LockService, ContentService, Utilities, Logger, console}, state};
+  return {globals:{SpreadsheetApp, DriveApp, PropertiesService, LockService, CacheService, ContentService, Utilities, Logger, console}, state};
 }
 
 /* Run a .gs file with the fakes as its globals. Returns its entry points plus
@@ -210,4 +218,22 @@ function loadGs(file, globals){
   return api;
 }
 
-module.exports = {makeGas, loadGs};
+/* The private "SNA Rep Links" registry the SNA auth v2 block reads: a fake
+   spreadsheet with its RepLinks tab, its id put into REP_LINK_REGISTRY_ID.
+   rows: [[RepID, Version, Revoked], ...] */
+function addRegistry(gas, rows){
+  const ss = gas.globals.SpreadsheetApp.create("SNA Rep Links (test)");
+  const sh = ss.getSheetByName("RepLinks") || ss.insertSheet("RepLinks");
+  sh.getRange(1, 1, 1, 3).setValues([["RepID", "Version", "Revoked"]]);
+  (rows || []).forEach((r, i) => sh.getRange(i + 2, 1, 1, 3).setValues([[r[0], r[1] == null ? 1 : r[1], r[2] || ""]]));
+  gas.state.props.set("REP_LINK_REGISTRY_ID", ss.getId());
+  return sh;
+}
+/* a personal link token the way the auth block mints it: v.e.sig */
+function repToken(secret, id, v, e){
+  const s = crypto.createHmac("sha256", secret).update("sna-link-v2|" + id + "|" + v + "|" + e).digest("base64")
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "").slice(0, 32);
+  return v + "." + e + "." + s;
+}
+
+module.exports = {makeGas, loadGs, addRegistry, repToken};

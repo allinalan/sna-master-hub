@@ -3,19 +3,20 @@
 // fakes: who may read and write it (2026-11-30). A coach key from Script
 // Properties for the coaches, a signed personal link for a mentee, the public
 // calendar for anyone, and the optimistic baseRev + script lock on every save.
-// All data here is invented.
+// Links are SNA auth v2 (versioned, expiring, after #); the link rules themselves
+// are tests/sna-auth.test.js. All data here is invented.
 "use strict";
 const assert = require("assert");
 const crypto = require("crypto");
 const path = require("path");
-const {makeGas, loadGs} = require("./gas-fakes.js");
+const {makeGas, loadGs, addRegistry, repToken} = require("./gas-fakes.js");
 
 const GS = path.join(__dirname, "..", "SharpNinja-Hub-Sync.gs");
 const COACH = "test-coach-key-not-real";
-const SECRET = "test-rep-link-secret-0123456789abcdef";
-/* HMAC-SHA256(secret, "rep:"+id) → base64url → first 32 characters, computed independently */
-const sig = (id, secret) => crypto.createHmac("sha256", secret || SECRET).update("rep:" + id).digest("base64")
-  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "").slice(0, 32);
+const SECRET = "test-rep-link-secret-0123456789abcdefghijklmnop";
+const TODAY = () => Math.floor(Date.now() / 86400000);
+/* a personal link token: v.e.HMAC-SHA256(secret, "sna-link-v2|id|v|e"), computed independently */
+const sig = (id, secret, v, e) => repToken(secret || SECRET, id, v || 1, e || TODAY() + 120);
 const repAuth = id => ({rep:id, k:sig(id)});
 
 /* an invented hub copy, with something private in every corner */
@@ -35,8 +36,9 @@ const HUB = () => ({
   notes:"private hub notes"
 });
 
-function boot(props, seed){
+function boot(props, seed, registry){
   const gas = makeGas({props: props || {COACH_KEY:COACH, REP_LINK_SECRET:SECRET}});
+  if(registry !== false) addRegistry(gas, registry || []);
   const api = loadGs(GS, gas.globals);
   api.setup();
   const call = body => api.call(body);
@@ -56,7 +58,7 @@ const cases = [
     for(const q of [{}, {token:"legacy-shared-word"}, {key:COACH}]){
       const j = api.get(q);
       assert.strictEqual(j.ok, true);
-      assert.strictEqual(j.api, 2);
+      assert.strictEqual(j.api, 3);
       const s = JSON.stringify(j);
       for(const p of PRIVATE) assert.ok(!s.includes(p), p);
       assert.ok(!s.includes("checkins") && !s.includes("business") && !s.includes("marks") && !s.includes("expected"));
@@ -156,10 +158,11 @@ const cases = [
 
   ["a tampered, foreign, short or missing signature reads nothing", () => {
     const {call} = boot();
-    const good = sig("t01");
-    const flip = good.slice(0, 5) + (good[5] === "A" ? "B" : "A") + good.slice(6);
+    const good = sig("t01"), n = good.length;
+    const flip = good.slice(0, n - 5) + (good[n - 5] === "A" ? "B" : "A") + good.slice(n - 4);
     for(const auth of [{rep:"t01", k:flip}, {rep:"t01", k:sig("t02")}, {rep:"t01", k:good.slice(0, 22)},
-                       {rep:"t01"}, {rep:"T01", k:good}, {rep:"t01", k:sig("t01", "another-secret-0123456789abcdefghij")}]){
+                       {rep:"t01"}, {rep:"T01", k:good}, {rep:"t01", k:sig("t01", "another-secret-0123456789abcdefghijklmnopq")},
+                       {rep:"t01", k:sig("t01", null, 2)}, {rep:"t01", k:sig("t01", null, 1, TODAY() - 1)}]){
       const j = call(Object.assign({action:"read"}, auth));
       assert.strictEqual(j.error, "unauthorized", JSON.stringify(auth));
       assert.strictEqual(j.data, undefined);
@@ -175,7 +178,7 @@ const cases = [
     assert.strictEqual(j.ok, true);
     assert.deepStrictEqual(j.links.map(l => [l.repId, l.k]), [["t01", sig("t01")], ["t02", sig("t02")]]);
     assert.deepStrictEqual(j.skipped, ["no spaces allowed"]);
-    assert.strictEqual(j.links[0].url, "https://allinalan.github.io/sna-dashboard/?rep=t01&k=" + sig("t01"));
+    assert.strictEqual(j.links[0].url, "https://allinalan.github.io/sna-dashboard/?rep=t01#k=" + sig("t01"));
     assert.strictEqual(call(Object.assign({action:"read"}, {rep:"t02", k:j.links[1].k})).role, "rep");
   }],
 
@@ -187,13 +190,27 @@ const cases = [
     assert.strictEqual(api.get().ok, true);
     const short = boot({COACH_KEY:COACH, REP_LINK_SECRET:"too-short"});
     assert.strictEqual(short.call(Object.assign({action:"read"}, {rep:"t01", k:sig("t01", "too-short")})).error, "unauthorized");
-    assert.ok(/REP_LINK_SECRET/.test(short.call({action:"repLinks", key:COACH, repIds:["t01"]}).error));
+    const nolinks = short.call({action:"repLinks", key:COACH, repIds:["t01"]});
+    assert.strictEqual(nolinks.error, "not_configured");
+    assert.ok(/REP_LINK_SECRET/.test(nolinks.why));
+    const noreg = boot(null, true, false);
+    assert.strictEqual(noreg.call(Object.assign({action:"read"}, repAuth("t01"))).why, "not_configured");
+    assert.strictEqual(noreg.coachRead().ok, true);                       // the coach doesn't need the registry
   }],
 
-  ["a revoked mentee's link reads nothing", () => {
-    const {call} = boot({COACH_KEY:COACH, REP_LINK_SECRET:SECRET, REP_LINKS_REVOKED:"t01"});
+  ["a revoked mentee's link reads nothing; a reissued one's old link is 'replaced'", () => {
+    const {call} = boot(null, true, [["t01", 1, "Y"], ["t02", 2, ""]]);
     assert.strictEqual(call(Object.assign({action:"read"}, repAuth("t01"))).error, "unauthorized");
-    assert.strictEqual(call(Object.assign({action:"read"}, repAuth("t02"))).ok, true);
+    assert.strictEqual(call(Object.assign({action:"read"}, repAuth("t02"))).why, "link_replaced");
+    assert.strictEqual(call(Object.assign({action:"read"}, {rep:"t02", k:sig("t02", null, 2)})).ok, true);
+    const links = call({action:"repLinks", key:COACH, repIds:["t01", "t02"]}).links;
+    assert.deepStrictEqual(links.map(l => [l.repId, l.v, !!l.url]), [["t01", 1, false], ["t02", 2, true]]);
+  }],
+
+  ["a weak COACH_KEY is no coach key: the copy can't be read or saved with it", () => {
+    const {call} = boot({COACH_KEY:"sna2026", REP_LINK_SECRET:SECRET}, false);
+    assert.strictEqual(call({action:"read", key:"sna2026"}).why, "not_configured");
+    assert.strictEqual(call({action:"save", key:"sna2026", baseRev:0, data:HUB()}).error, "unauthorized");
   }],
 
   ["an unknown action or a body that isn't JSON is an error, not a crash", () => {

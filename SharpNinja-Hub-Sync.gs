@@ -21,12 +21,13 @@
  *
  * WHO MAY DO WHAT (2026-11-30). This file and the hub page are public, so
  * nothing in them can be a secret; the shared word that used to gate this
- * script is no longer read at all. Script Properties hold the secrets:
- *   COACH_KEY          the coach key (the value the hub keeps in the coach's
- *                      browser; the Money script holds the same as MONEY_KEY)
- *   REP_LINK_SECRET    32+ random characters, the SAME value as in the
- *                      Skills script: it signs the mentees' dashboard links
- *   REP_LINKS_REVOKED  (optional) comma-separated RepIDs to refuse
+ * script is no longer read at all. The rules are the SNA auth v2 block below
+ * (the same text in the Skills and check-in scripts). Script Properties hold
+ * the secrets: COACH_KEY (22+ random characters; the Money script holds the
+ * same as MONEY_KEY), REP_LINK_SECRET (the same value in all three scripts),
+ * REP_LINK_SECRET_PREV + REP_LINK_SECRET_PREV_UNTIL during a rotation, and
+ * REP_LINK_REGISTRY_ID (the private "SNA Rep Links" sheet: each mentee's link
+ * version and revocation).
  *   GET                              the call calendar, topic tiers, the
  *                                    default call time and, per call, its
  *                                    make-up assignment and program, for
@@ -42,15 +43,8 @@
  * Anything else is {ok:false, error:'unauthorized'} and nothing is written.
  */
 
-var API = 2;   // 2 = the access rules above. A copy without "api" is the shared-word one.
+var API = 3;   // 3 = SNA auth v2 (versioned, expiring links; registry; rotation; attempt limits). 2 = the first coach-key/signed-link copy. No "api" = the shared-word one.
 
-var COACH_KEY_PROP = 'COACH_KEY';
-var REP_SECRET_PROP = 'REP_LINK_SECRET';
-var REP_REVOKED_PROP = 'REP_LINKS_REVOKED';
-var SIG_LEN = 32;            // base64url characters of the HMAC kept in a link (192 bits)
-var MIN_SECRET = 32;
-var REP_ID_RE = /^[A-Za-z0-9_.-]{1,40}$/;
-var DASHBOARD_URL = 'https://allinalan.github.io/sna-dashboard/';
 /* What leaves this script without a coach key: an allow-list per object.
    Calendar notes (mainNotes, extra[].notes), the planning alternates
    (alt, altPresenter) and everything else in the hub copy stay private. */
@@ -90,9 +84,7 @@ function setup() {
   sh.getRange(4, 2, sh.getMaxRows() - 3, 1).setNumberFormat('@');
   Logger.log('Tab "' + TAB + '" ready.');
   Logger.log('NEXT: Deploy > New deployment > Web app > Execute as Me, Access Anyone.');
-  if (!props.getProperty(COACH_KEY_PROP) || !repSecret_())
-    Logger.log('AND: Project Settings > Script properties: set ' + COACH_KEY_PROP + ' and ' + REP_SECRET_PROP +
-               ' (32+ characters, the same value as the Skills script). Until then every call but GET is refused.');
+  authSetupNotes_().forEach(function (n) { Logger.log('AND: Project Settings > Script properties: ' + n); });
   return ss.getUrl();
 }
 
@@ -125,18 +117,18 @@ function doPost(e) {
     var who = caller_(body);
     var action = body.action || 'save';      // the hub's save carried no action before API 2
     if (action === 'read') {
-      if (!who) return denied_('a coach key or a signed rep link is required');
+      if (!who) return denied_();
       var cur = current_(sheet_());
       if (who.role === 'rep')
         return json_({ ok: true, api: API, role: 'rep', data: repView_(cur.data, who.repId) });
       return json_({ ok: true, api: API, role: 'coach', rev: cur.rev, updated: cur.updated, by: cur.by, data: cur.data });
     }
     if (action === 'repLinks') {
-      if (!who || who.role !== 'coach') return denied_('coach key required');
+      if (!who || who.role !== 'coach') return denied_(who ? 'coach_only' : '');
       return repLinks_(body);
     }
     if (action !== 'save') return json_({ ok: false, api: API, error: 'unknown action' });
-    if (!who || who.role !== 'coach') return denied_('coach key required');
+    if (!who || who.role !== 'coach') return denied_(who ? 'coach_only' : '');
   } catch (err) {
     return json_({ ok: false, api: API, error: String(err) });
   }
@@ -241,52 +233,214 @@ function repView_(d, repId) {
   return out;
 }
 
-/* { key, action:'repLinks', repIds:[...] } → a signed dashboard link each */
+/* { key, action:'repLinks', repIds:[...] } → a fresh personal link each
+   (mintLink_ in the auth block); a revoked mentee comes back with no url */
 function repLinks_(body) {
-  if (!repSecret_()) return json_({ ok: false, api: API, error: REP_SECRET_PROP + ' is not set in Script Properties (32+ characters)' });
+  if (!linkSecrets_().length || !linkRegistry_())
+    return json_({ ok: false, api: API, error: 'not_configured', why: authSetupNotes_().join(' ') });
   if (!(body.repIds instanceof Array)) return json_({ ok: false, api: API, error: 'repIds must be a list of RepIDs' });
   var links = [], skipped = [];
   for (var i = 0; i < body.repIds.length && i < 500; i++) {
-    var id = String(body.repIds[i] == null ? '' : body.repIds[i]).trim();
-    if (!REP_ID_RE.test(id)) { skipped.push(id.slice(0, 40)); continue; }
-    var k = repSig_(id);
-    links.push({ repId: id, k: k, url: DASHBOARD_URL + '?rep=' + encodeURIComponent(id) + '&k=' + k, revoked: revoked_(id) });
+    var l = mintLink_(body.repIds[i]);
+    if (l) links.push(l); else skipped.push(String(body.repIds[i] == null ? '' : body.repIds[i]).slice(0, 40));
   }
   return json_({ ok: true, api: API, links: links, skipped: skipped });
 }
 
-/* ── who is calling (same rules as the Skills script) ───────────────── */
+/*SNA_AUTH_BEGIN*/
+/* ── Who is calling: SNA auth v2 (2026-11-30) ─────────────────────────────
+   THIS BLOCK IS THE SAME TEXT in three scripts: SNA-Skills-Sync.gs
+   (sna-dashboard), SharpNinja-Hub-Sync.gs (sna-master-hub) and
+   SharpNinja-Setup.gs (sharpninja, the check-in script). Change all three
+   together. Each repo's tests check the same signature vector, so a copy that
+   drifts fails a test.
+
+   A COACH sends the coach key as `key` in the POST body. It is the Script
+   Property COACH_KEY: 22+ characters of random base64url (128 bits or more).
+   A shorter or plainer value turns coach access off; it never makes it easier.
+
+   A MENTEE sends `rep` and `k` from their personal link:
+       https://allinalan.github.io/sna-dashboard/?rep=<RepID>#k=<v>.<e>.<sig>
+     v    the mentee's link version. The private registry sheet's RepLinks tab
+          holds it (no row = 1). Raising it voids every older link of that one
+          mentee and nobody else's. Revoked=Y there refuses all of their links.
+     e    the last day the link works, in whole days since 1970-01-01 (UTC).
+          A link is minted for LINK_DAYS days; every text that carries a link
+          carries a fresh one, so an active mentee never sees one expire.
+     sig  HMAC-SHA256(secret, "sna-link-v2|" + RepID + "|" + v + "|" + e),
+          base64url, the first 32 characters (192 bits).
+   The part after # never reaches a server, a log or a Referer. The page reads
+   it, keeps it for the tab, and takes it out of the address bar.
+
+   Script Properties (names here; values only in Project Settings):
+     COACH_KEY                    the coach key
+     REP_LINK_SECRET              43+ characters of random base64url (256 bits)
+     REP_LINK_SECRET_PREV         the secret before the last rotation (optional)
+     REP_LINK_SECRET_PREV_UNTIL   yyyy-mm-dd, the last day PREV still verifies
+     REP_LINK_REGISTRY_ID         the private "SNA Rep Links" spreadsheet
+   Anything missing or too weak fails closed: no coach, no mentee.
+
+   Wrong guesses are counted in CacheService: AUTH.failMax.coach wrong coach
+   keys within AUTH.failWindowS pause ALL coach-key checks for that long, and
+   AUTH.failMax.rep bad links for one RepID pause that RepID (and the check-in
+   script's feed key has its own counter, AUTH.failMax.feed). Only DIFFERENT
+   wrong values count (a browser that keeps sending one stale key is one
+   failure, not a lockout). A pause refuses the right credential too (that is
+   what makes it a limit), and it says so. No credential, token or key is
+   ever written to a log or a sheet. */
+var AUTH = {
+  coachProp: 'COACH_KEY', secretProp: 'REP_LINK_SECRET', prevProp: 'REP_LINK_SECRET_PREV',
+  prevUntilProp: 'REP_LINK_SECRET_PREV_UNTIL', registryProp: 'REP_LINK_REGISTRY_ID',
+  registryTab: 'RepLinks', registryHead: ['RepID', 'Version', 'Revoked', 'UpdatedAt', 'UpdatedBy', 'Note'],
+  minCoach: 22, minCoachDistinct: 10, minSecret: 43, sigLen: 32, linkDays: 120, regCacheS: 60,
+  failMax: { coach: 20, rep: 10, feed: 20 }, failWindowS: 900,
+  repIdRe: /^[A-Za-z0-9_.-]{1,40}$/,
+  tokenRe: /^([1-9][0-9]{0,5})\.([0-9]{5,6})\.([A-Za-z0-9_-]{32})$/,
+  dashboard: 'https://allinalan.github.io/sna-dashboard/'
+};
+var AUTH_WHY = '';   // why the last caller_ found nobody (see authWhy_)
+
+/* {role:'coach'} | {role:'rep', repId} | null (then authWhy_() says why) */
 function caller_(body) {
-  if (isCoach_(body)) return { role: 'coach' };
-  var rep = verifiedRep_(body);
-  return rep ? { role: 'rep', repId: rep } : null;
+  AUTH_WHY = '';
+  body = body || {};
+  var hasKey = typeof body.key === 'string' && body.key !== '';
+  if (hasKey && isCoach_(body)) return { role: 'coach' };
+  var hasLink = typeof body.rep === 'string' && body.rep !== '' && typeof body.k === 'string' && body.k !== '';
+  if (hasLink) {
+    var why = AUTH_WHY;
+    var rep = verifiedRep_(body);
+    if (rep) { AUTH_WHY = ''; return { role: 'rep', repId: rep }; }
+    if (why === 'locked') AUTH_WHY = why;               // a paused coach key is the louder news
+    return null;
+  }
+  if (!AUTH_WHY) AUTH_WHY = 'no_credential';
+  return null;
+}
+/* no_credential · coach_key_invalid · link_invalid · link_replaced · link_expired · locked · not_configured */
+function authWhy_() { return AUTH_WHY || 'no_credential'; }
+
+function authProps_() { return PropertiesService.getScriptProperties(); }
+/* the configured coach key, or '' when it is missing or too weak to use */
+function coachKey_() {
+  var k = String(authProps_().getProperty(AUTH.coachProp) || '');
+  if (k.length < AUTH.minCoach) return '';
+  var seen = {}, n = 0;
+  for (var i = 0; i < k.length; i++) if (!seen[k.charAt(i)]) { seen[k.charAt(i)] = 1; n++; }
+  return n >= AUTH.minCoachDistinct ? k : '';
 }
 function isCoach_(body) {
-  var want = PropertiesService.getScriptProperties().getProperty(COACH_KEY_PROP) || '';
-  return want !== '' && typeof body.key === 'string' && body.key !== '' && sameText_(body.key, want);
+  var want = coachKey_();
+  if (!want) { AUTH_WHY = 'not_configured'; return false; }
+  if (authLocked_('coach')) { AUTH_WHY = 'locked'; return false; }
+  if (typeof body.key === 'string' && body.key !== '' && sameText_(body.key, want)) return true;
+  authFail_('coach', '', body.key);
+  AUTH_WHY = 'coach_key_invalid';
+  return false;
 }
+
+/* the RepID a (rep, k) pair proves, or '' (AUTH_WHY then says why) */
 function verifiedRep_(body) {
-  if (typeof body.rep !== 'string' || typeof body.k !== 'string') return '';
-  var id = body.rep.trim(), k = body.k.trim();
-  if (!REP_ID_RE.test(id) || k.length !== SIG_LEN || revoked_(id)) return '';
-  var want = repSig_(id);
-  return want && sameText_(k, want) ? id : '';
+  var id = String(body.rep || '').trim(), k = String(body.k || '').trim();
+  var m = AUTH.tokenRe.exec(k);
+  if (!AUTH.repIdRe.test(id) || !m) { AUTH_WHY = 'link_invalid'; return ''; }
+  var v = Number(m[1]), e = Number(m[2]), sig = m[3];
+  if (authLocked_('rep', id)) { AUTH_WHY = 'locked'; return ''; }
+  var secrets = linkSecrets_();
+  if (!secrets.length) { AUTH_WHY = 'not_configured'; return ''; }
+  var good = false;
+  for (var i = 0; i < secrets.length; i++) if (sameText_(sig, linkSig_(secrets[i], id, v, e))) good = true;
+  if (!good) { authFail_('rep', id, k); AUTH_WHY = 'link_invalid'; return ''; }
+  var st = linkState_(id);
+  if (!st) { AUTH_WHY = 'not_configured'; return ''; }
+  if (st.off || v > st.v) { AUTH_WHY = 'link_invalid'; return ''; }
+  if (v < st.v) { AUTH_WHY = 'link_replaced'; return ''; }
+  var today = authDay_();
+  if (today > e) { AUTH_WHY = 'link_expired'; return ''; }
+  if (e > today + AUTH.linkDays + 1) { AUTH_WHY = 'link_invalid'; return ''; }
+  return id;
 }
-function repSecret_() {
-  var s = PropertiesService.getScriptProperties().getProperty(REP_SECRET_PROP) || '';
-  return s.length >= MIN_SECRET ? s : '';
+
+/* [current] or [current, previous] while the previous one is still honoured */
+function linkSecrets_() {
+  var p = authProps_(), out = [];
+  var cur = String(p.getProperty(AUTH.secretProp) || '');
+  if (cur.length >= AUTH.minSecret) out.push(cur);
+  var prev = String(p.getProperty(AUTH.prevProp) || ''), until = String(p.getProperty(AUTH.prevUntilProp) || '');
+  var mu = /^(\d{4})-(\d{2})-(\d{2})$/.exec(until);
+  if (out.length && prev.length >= AUTH.minSecret && mu &&
+      authDay_() <= Math.floor(Date.UTC(+mu[1], +mu[2] - 1, +mu[3]) / 86400000)) out.push(prev);
+  return out;
 }
-function repSig_(repId) {
-  var secret = repSecret_();
-  if (!secret) return '';
-  var mac = Utilities.computeHmacSha256Signature('rep:' + repId, secret, Utilities.Charset.UTF_8);
-  return Utilities.base64EncodeWebSafe(mac).replace(/=+$/, '').slice(0, SIG_LEN);
+function linkSig_(secret, repId, v, e) {
+  var mac = Utilities.computeHmacSha256Signature('sna-link-v2|' + repId + '|' + v + '|' + e, secret, Utilities.Charset.UTF_8);
+  return Utilities.base64EncodeWebSafe(mac).replace(/=+$/, '').slice(0, AUTH.sigLen);
 }
-function revoked_(repId) {
-  var list = String(PropertiesService.getScriptProperties().getProperty(REP_REVOKED_PROP) || '');
-  return list.split(',').some(function (x) { return x.trim() !== '' && x.trim().toLowerCase() === repId.toLowerCase(); });
+function authDay_() { return Math.floor(Date.now() / 86400000); }
+
+/* RepID (any case) -> {v, off}, from the registry sheet, cached AUTH.regCacheS
+   seconds. null when no registry is configured or it can't be read. */
+function linkRegistry_() {
+  var id = String(authProps_().getProperty(AUTH.registryProp) || '');
+  if (!id) return null;
+  var cache = null, hit = null;
+  try { cache = CacheService.getScriptCache(); hit = cache.get('authreg:v2'); } catch (ignore) {}
+  if (hit) { try { return JSON.parse(hit); } catch (ignore) {} }
+  var map = {};
+  try {
+    var sh = SpreadsheetApp.openById(id).getSheetByName(AUTH.registryTab);
+    if (!sh) return null;
+    var last = sh.getLastRow();
+    var head = sh.getRange(1, 1, 1, 3).getValues()[0];
+    if (String(head[0]).trim() !== 'RepID' || String(head[1]).trim() !== 'Version') return null;
+    var rows = last >= 2 ? sh.getRange(2, 1, last - 1, 3).getValues() : [];
+    for (var i = 0; i < rows.length; i++) {
+      var rid = String(rows[i][0] || '').trim().toLowerCase();
+      if (!rid) continue;
+      map[rid] = { v: Math.max(1, Math.floor(Number(rows[i][1])) || 1),
+                   off: /^(y|yes|true|1|revoked|off)$/i.test(String(rows[i][2] == null ? '' : rows[i][2]).trim()) };
+    }
+  } catch (err) { return null; }
+  try { if (cache) cache.put('authreg:v2', JSON.stringify(map), AUTH.regCacheS); } catch (ignore) {}
+  return map;
 }
-/* constant time: both sides are hashed, so the loop always runs over 32 bytes */
+function linkState_(repId) {
+  var reg = linkRegistry_();
+  if (!reg) return null;
+  return reg[String(repId).toLowerCase()] || { v: 1, off: false };
+}
+/* a fresh personal link for one RepID: {repId, v, e, k, url, revoked}, or null
+   when there is no secret or no registry to mint it from */
+function mintLink_(repId) {
+  var id = String(repId == null ? '' : repId).trim();
+  if (!AUTH.repIdRe.test(id)) return null;
+  var secrets = linkSecrets_(), st = linkState_(id);
+  if (!secrets.length || !st) return null;
+  if (st.off) return { repId: id, v: st.v, revoked: true };          // a revoked mentee gets no link
+  var e = authDay_() + AUTH.linkDays, k = st.v + '.' + e + '.' + linkSig_(secrets[0], id, st.v, e);
+  return { repId: id, v: st.v, e: e, k: k, revoked: false,
+           url: AUTH.dashboard + '?rep=' + encodeURIComponent(id) + '#k=' + k };
+}
+
+/* failed-attempt counters (CacheService). A cache that can't be reached
+   never locks anyone out: the checks above still decide. */
+function authFailKey_(kind, id) { return 'authfail:' + kind + (id ? ':' + String(id).toLowerCase() : ''); }
+function authLocked_(kind, id) {
+  try { return Number(CacheService.getScriptCache().get(authFailKey_(kind, id)) || 0) >= AUTH.failMax[kind]; }
+  catch (err) { return false; }
+}
+function authFail_(kind, id, presented) {
+  try {
+    var c = CacheService.getScriptCache(), key = authFailKey_(kind, id);
+    var d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(presented), Utilities.Charset.UTF_8);
+    var seen = key + ':' + Utilities.base64EncodeWebSafe(d).slice(0, 12);   // 72 bits of a WRONG value's hash, 15 minutes
+    if (c.get(seen)) return;
+    c.put(seen, '1', AUTH.failWindowS);
+    c.put(key, String(Number(c.get(key) || 0) + 1), AUTH.failWindowS);
+  } catch (ignore) {}
+}
+/* compares two strings in time that doesn't depend on where they differ:
+   both are hashed first, so the loop always runs over 32 bytes */
 function sameText_(a, b) {
   var x = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(a), Utilities.Charset.UTF_8);
   var y = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(b), Utilities.Charset.UTF_8);
@@ -294,7 +448,18 @@ function sameText_(a, b) {
   for (var i = 0; i < x.length && i < y.length; i++) diff |= (x[i] ^ y[i]);
   return diff === 0;
 }
-function denied_(why) { return json_({ ok: false, api: API, error: 'unauthorized', why: why }); }
+/* what setup() prints about the properties: names and states, never values */
+function authSetupNotes_() {
+  var notes = [];
+  if (!coachKey_()) notes.push(AUTH.coachProp + ' is missing or weaker than ' + AUTH.minCoach + ' random characters: coach access is off.');
+  if (!linkSecrets_().length) notes.push(AUTH.secretProp + ' is missing or shorter than ' + AUTH.minSecret + ' characters: no mentee link verifies.');
+  if (!linkRegistry_()) notes.push(AUTH.registryProp + ' is missing, or its ' + AUTH.registryTab + ' tab is not readable: no mentee link verifies.');
+  return notes;
+}
+/*SNA_AUTH_END*/
+
+/* refused: why is the auth block's reason unless the caller names another */
+function denied_(why) { return json_({ ok: false, api: API, error: 'unauthorized', why: why || authWhy_() }); }
 
 /* ── the blob is split across cells so it can grow past one cell's limit ──
    Two guards keep Sheets from interpreting a chunk: the cells are formatted as

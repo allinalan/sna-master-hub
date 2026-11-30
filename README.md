@@ -254,8 +254,10 @@ read. The script's **Script properties** hold them:
 | `REP_LINKS_REVOKED` | optional: comma-separated RepIDs whose links are refused |
 
 - **GET** (anyone): the calendar's dates, times, topics, presenters, tracks, status and call
-  ids, the topic tiers and the default call time. No notes, no planning alternates, no
-  check-in squares or roll marks, nothing else in the copy.
+  ids, the topic tiers, the default call time, the copy's `rev`, and per call only its
+  make-up assignment id and program (`attendance[cid] = {makeup, for}`: what the check-in
+  script's assignment routing, `group_call_summary.py` and the `sna-assignments` skill read).
+  No notes, no planning alternates, no RepIDs, no check-in squares or roll marks.
 - **POST `read` with the coach key**: the whole copy. **`save`** (coach key only) replaces it,
   with the same `baseRev` conflict check and script lock as before.
 - **POST `read` with a mentee's signed link** (`rep`, `k`): the public calendar plus that

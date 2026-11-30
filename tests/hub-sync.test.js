@@ -29,7 +29,8 @@ const HUB = () => ({
   topicTiers:{"Closing Basics":1, "Hot Seat":2},
   meta:{callTime:"19:00", private:"meta note"},
   checkins:{"Fall 2026":{t01:{"2026-11-24":"one"}, t02:{"2026-11-24":"done", "2026-12-01":"one"}}},
-  attendance:{c1:{done:true, skip:false, expected:["t01", "t02"], marks:{t01:"on", t02:"x"}, makeup:"A9", note:"private roll note"}},
+  attendance:{c1:{done:true, skip:false, expected:["t01", "t02"], marks:{t01:"on", t02:"x"}, makeup:"A9", for:"Path", note:"private roll note"},
+               c2:{done:false, expected:["t01"], marks:{}}},
   business:{agenda:[{t:"Pay plan for t02", note:"private business note"}]},
   notes:"private hub notes"
 });
@@ -50,7 +51,7 @@ const PRIVATE = ["private coach note", "private extra note", "Plan B topic", "me
                  "private business note", "private hub notes"];
 
 const cases = [
-  ["GET is the public calendar: topics, dates, tiers and call time, nothing private", () => {
+  ["GET is the public calendar: topics, dates, tiers, call time and each call's make-up, nothing private", () => {
     const {api} = boot();
     for(const q of [{}, {token:"legacy-shared-word"}, {key:COACH}]){
       const j = api.get(q);
@@ -58,8 +59,10 @@ const cases = [
       assert.strictEqual(j.api, 2);
       const s = JSON.stringify(j);
       for(const p of PRIVATE) assert.ok(!s.includes(p), p);
-      assert.ok(!s.includes("checkins") && !s.includes("attendance") && !s.includes("business"));
-      assert.strictEqual(j.rev, undefined);
+      assert.ok(!s.includes("checkins") && !s.includes("business") && !s.includes("marks") && !s.includes("expected"));
+      assert.ok(!/t0\d/.test(s), "a RepID leaked: " + s);
+      assert.strictEqual(j.rev, 1);
+      assert.deepStrictEqual(j.data.attendance, {c1:{makeup:"A9", for:"Path"}});   // what the check-in script and sna_assign read
       assert.deepStrictEqual(j.data.calendar[0], {date:"2026-12-01", time:"19:00", topic:"Closing Basics", presenter:"Coach A",
         status:"", track:"Demos", cid:"c1",
         extra:[{cid:"c2", type:"hotseat", date:"2026-12-03", time:"", topic:"Hot Seat", presenter:"Coach B", speaker:""}]});
@@ -70,7 +73,7 @@ const cases = [
 
   ["GET on an empty hub is an empty calendar, not an error", () => {
     const {api} = boot(null, false);
-    assert.deepStrictEqual(api.get().data, {calendar:[], topicTiers:{}, meta:{callTime:""}});
+    assert.deepStrictEqual(api.get().data, {calendar:[], topicTiers:{}, meta:{callTime:""}, attendance:{}});
   }],
 
   ["the coach key reads the whole copy; a wrong, missing or non-string key reads nothing", () => {
@@ -143,11 +146,12 @@ const cases = [
     assert.ok(!s.includes("t02"), "another mentee's id leaked: " + s);
     assert.strictEqual(j.rev, undefined);
     assert.deepStrictEqual(j.data.checkins, {"Fall 2026":{t01:{"2026-11-24":"one"}}});
-    assert.deepStrictEqual(j.data.attendance, {c1:{done:true, skip:false, makeup:"A9", expected:["t01"], marks:{t01:"on"}}});
+    assert.deepStrictEqual(j.data.attendance, {c1:{done:true, skip:false, makeup:"A9", for:"Path", expected:["t01"], marks:{t01:"on"}},
+                                               c2:{done:false, expected:["t01"], marks:{}}});
     assert.strictEqual(j.data.calendar.length, 2);
     const other = call(Object.assign({action:"read"}, repAuth("t09")));     // on no roll and no board
     assert.deepStrictEqual(other.data.checkins, {});
-    assert.deepStrictEqual(other.data.attendance.c1, {done:true, skip:false, makeup:"A9", expected:[], marks:{}});
+    assert.deepStrictEqual(other.data.attendance.c1, {done:true, skip:false, makeup:"A9", for:"Path", expected:[], marks:{}});
   }],
 
   ["a tampered, foreign, short or missing signature reads nothing", () => {

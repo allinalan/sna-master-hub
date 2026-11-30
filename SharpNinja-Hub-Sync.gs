@@ -27,10 +27,13 @@
  *   REP_LINK_SECRET    32+ random characters, the SAME value as in the
  *                      Skills script: it signs the mentees' dashboard links
  *   REP_LINKS_REVOKED  (optional) comma-separated RepIDs to refuse
- *   GET                              the call calendar, topic tiers and the
- *                                    default call time, for anyone: what the
- *                                    mentee dashboards show. No notes, no
- *                                    check-in or attendance marks.
+ *   GET                              the call calendar, topic tiers, the
+ *                                    default call time and, per call, its
+ *                                    make-up assignment and program, for
+ *                                    anyone: what the mentee dashboards, the
+ *                                    check-in script and the Mac jobs read.
+ *                                    No notes, no names or RepIDs, no
+ *                                    check-in squares or roll marks.
  *   POST {action:'read', key}        the whole hub copy (the coaches)
  *   POST {action:'read', rep, k}     the public part plus that mentee's own
  *                                    check-in squares and attendance marks
@@ -53,7 +56,8 @@ var DASHBOARD_URL = 'https://allinalan.github.io/sna-dashboard/';
    (alt, altPresenter) and everything else in the hub copy stay private. */
 var PUBLIC_CALL = ['date', 'time', 'topic', 'presenter', 'status', 'track', 'cid'];
 var PUBLIC_EXTRA = ['cid', 'type', 'date', 'time', 'topic', 'presenter', 'speaker'];
-var REP_ROLL = ['done', 'skip', 'makeup'];
+var PUBLIC_ROLL = ['makeup', 'for'];                 // per call: its make-up assignment id and program, no RepIDs
+var REP_ROLL = ['done', 'skip', 'makeup', 'for'];
 
 // Filled in by setup(). Don't edit by hand.
 var PROP_SHEET = 'HUB_SHEET_ID';
@@ -102,7 +106,7 @@ function sheet_() {
 function doGet(e) {
   try {
     var cur = current_(sheet_());
-    return json_({ ok: true, api: API, data: publicView_(cur.data) });
+    return json_({ ok: true, api: API, rev: cur.rev, data: publicView_(cur.data) });
   } catch (err) {
     return json_({ ok: false, api: API, error: String(err) });
   }
@@ -193,6 +197,12 @@ function publicView_(d) {
   var cal = (d.calendar instanceof Array) ? d.calendar : [];
   var tiers = {}, src = (d.topicTiers && typeof d.topicTiers === 'object') ? d.topicTiers : {};
   for (var t in src) if (Object.prototype.hasOwnProperty.call(src, t)) tiers[t] = src[t];
+  var rolls = {}, at = (d.attendance && typeof d.attendance === 'object') ? d.attendance : {};
+  for (var cid in at) {
+    if (!Object.prototype.hasOwnProperty.call(at, cid)) continue;
+    var r = pick_(at[cid], PUBLIC_ROLL);
+    if (r.makeup !== undefined || r['for'] !== undefined) rolls[cid] = r;
+  }
   return {
     calendar: cal.map(function (r) {
       var row = pick_(r, PUBLIC_CALL);
@@ -200,7 +210,8 @@ function publicView_(d) {
       return row;
     }),
     topicTiers: tiers,
-    meta: { callTime: String(((d.meta || {}).callTime) || '') }
+    meta: { callTime: String(((d.meta || {}).callTime) || '') },
+    attendance: rolls
   };
 }
 /* the public part, plus this one mentee's squares and roll marks, keyed the

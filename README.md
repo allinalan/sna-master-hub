@@ -217,6 +217,11 @@ The shared copy lives in the Google Sheet **SNA Master Hub Data**, written by th
 Apps Script project **SharpNinja Hub** ([`SharpNinja-Hub-Sync.gs`](SharpNinja-Hub-Sync.gs)).
 The first time you open the hub it asks whether you're Alan or Ben, so edits get labelled.
 
+**Sharing needs the coach key** (since 2026-11-30): the same key the Mentees tab asks
+for once. Without it the header reads `not shared — enter the coach key on Mentees`,
+one toast says so, and everything you change stays on this computer; enter the key and
+those changes go up (if the other coach saved meanwhile you get the usual prompt).
+
 If you edit the `.gs`, you must **Deploy ▸ Manage deployments ▸ edit ▸ New version** —
 otherwise the web app keeps serving the old code. If you ever create a *new* deployment
 instead, the /exec URL changes and `SYNC.url` in `index.html` has to be updated to match.
@@ -238,12 +243,32 @@ and just moves on. Until this was added, that retry read "Ben saved changes whil
 were editing" on Ben's own screen — the hub only knows names, not tabs, so it couldn't
 tell Ben from Ben.
 
-**A note on the write endpoint.** Because this page is public and static, the /exec URL
-and its token sit in the page source. That's enough to keep out drive-by traffic, but
-someone who went looking could write to the sheet. The exposure is a planning calendar,
-every save is versioned, and the sheet's history can roll anything back — but that's the
-trade for a free, no-login, works-anywhere setup. If you'd rather not take it, leave
-`SYNC.url` empty and use the Data ▸ Copy / Load hand-off instead.
+**Who may read and write the shared copy** (2026-11-30). The page and the script are
+public, so neither holds a secret; the old shared word in the page source is no longer
+read. The script's **Script properties** hold them:
+
+| Property | What it is |
+|---|---|
+| `COACH_KEY` | the coach key (the value the Mentees tab asks for; the Money script keeps the same as `MONEY_KEY`) |
+| `REP_LINK_SECRET` | 32+ random characters, the **same value** as in the dashboard's Skills script; it signs the mentees' personal dashboard links |
+| `REP_LINKS_REVOKED` | optional: comma-separated RepIDs whose links are refused |
+
+- **GET** (anyone): the calendar's dates, times, topics, presenters, tracks, status and call
+  ids, the topic tiers and the default call time. No notes, no planning alternates, no
+  check-in squares or roll marks, nothing else in the copy.
+- **POST `read` with the coach key**: the whole copy. **`save`** (coach key only) replaces it,
+  with the same `baseRev` conflict check and script lock as before.
+- **POST `read` with a mentee's signed link** (`rep`, `k`): the public calendar plus that
+  mentee's own check-in squares and roll marks, nobody else's.
+- **POST `repLinks`** (coach key, `repIds`): a signed link per mentee
+  (`?rep=<RepID>&k=<sig>`, `sig` = HMAC-SHA256 of `rep:<RepID>`, base64url, 32 characters).
+  The Mentees roster's **dashboard ↗** / **skillset ↗** buttons use it, so the link you copy
+  there is the one to send.
+- Anything else answers `{"ok":false,"error":"unauthorized"}` and writes nothing.
+
+Tests: `node tests/hub-sync.test.js` (the script) and `node tests/sync-auth.test.js` (the
+page's pull/push: key only in the POST body, no key = nothing sent, a refusal said once
+and never retried on its own).
 
 ### Testing where the cursor goes
 

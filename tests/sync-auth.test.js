@@ -110,6 +110,29 @@ cases.push(
     assert.ok(/REP_LINKS\[String\(repId\)\] = out\.link\.url/.test(fn));
     assert.ok(/data-repreissue=/.test(src));
   }],
+  ["the roster never builds an unsigned ?rep= link: no signed link = a 'no link' note, not a link", async () => {
+    const i = src.indexOf("function repLink(repId, tab)");
+    assert.ok(i > 0);
+    const fn = src.slice(i, src.indexOf("\n}", i) + 2);
+    const repLink = new Function("REP_LINKS", fn + "\n;return repLink;")({r01:"https://allinalan.github.io/sna-dashboard/?rep=r01#k=1.20900.AAAA"});
+    assert.strictEqual(repLink("r02"), "");
+    assert.strictEqual(repLink("r02", "skills"), "");
+    assert.strictEqual(repLink("r01", "skills"), "https://allinalan.github.io/sna-dashboard/?rep=r01#k=1.20900.AAAA&tab=skills");
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.ok(!/sna-dashboard\/\?rep=" *\+/.test(code), "a ?rep= link is built by string concatenation");
+    assert.ok(!/unsigned: opens with your coach key/.test(src));
+    assert.ok(/no link<\/span>/.test(src));
+  }],
+  ["the hub page reads no sheet over gviz", async () => {
+    assert.ok(!/gviz|\/tq\?/.test(src.replace(/\/\*[\s\S]*?\*\//g, "")));
+  }],
+  ["'locked' (only an old script says it) is not told as other people's wrong tries", async () => {
+    const i = src.indexOf("function teamErrText(out)");
+    const fn = src.slice(i, src.indexOf("\n}", i) + 2);
+    const said = new Function(fn + "\n;return teamErrText;")()({ok:false, error:"locked"});
+    assert.ok(!/15 minutes|repeated|paused|try again after/i.test(said), said);
+    assert.ok(/key was kept/.test(said), said);
+  }],
   ["a paused or unset coach key is said in words and does not wipe the key", async () => {
     assert.ok(/function teamErrText\(out\)/.test(src));
     const i = src.indexOf("async function teamLoad(");

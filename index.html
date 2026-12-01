@@ -2364,9 +2364,10 @@ async function teamCall(body){
    their token after # (?rep=<RepID>#k=<version>.<last day>.<signature>), which
    the hub sync script mints for that RepID (coach key required). A link is
    good for 120 days; every reminder text carries a fresh one. The roster's
-   "dashboard ↗" uses it when it's here, so a coach can copy the real link;
-   without one the plain ?rep= link still opens for a coach, because the
-   dashboard then uses this browser's coach key. "new link" retires every
+   "dashboard ↗" and "skillset ↗" are that link, so a coach copies the real
+   one. With no signed link (no coach key here yet, the script not answering,
+   or a revoked mentee) they show "no link" and why: the hub never builds an
+   unsigned ?rep= link, which would only show a mentee a refusal. "new link" retires every
    earlier link of that one mentee (the check-in script's repLink, reissue)
    and copies the new one; the Skills and hub scripts follow within a minute. */
 let REP_LINKS = {};
@@ -2391,16 +2392,29 @@ async function repReissue(repId){
     render();
   }catch(e){ toast("Couldn't reach the roster feed — the link was not changed."); }
 }
-/* what a refused coach call means, in words: 'locked' and an unset key are not a wrong key */
+/* what a refused coach call means, in words: 'locked' and an unset key are not a wrong key.
+   The current scripts never pause a right key (the lockout fix); 'locked' only comes from
+   a check-in script deployed before that fix, and the key is kept. */
 function teamErrText(out){
   if(!out) return "";
-  if(out.error === "locked") return "Coach access is paused for 15 minutes after repeated wrong coach keys. Try again after that.";
+  if(out.error === "locked") return "The SharpNinja script is a version from before the lockout fix and refused the coach key without checking it. Your key was kept; deploy the script's current version.";
   if(out.why === "not_configured") return "The coach key isn't set up in the SharpNinja script yet (Script Properties ▸ COACH_KEY, 22+ random characters).";
   return out.error || "";
 }
+/* a mentee's signed link ("skills" opens their skillset), or "" when the script hasn't minted one */
 function repLink(repId, tab){
-  const base = REP_LINKS[String(repId)] || ("https://allinalan.github.io/sna-dashboard/?rep=" + encodeURIComponent(String(repId)));
+  const base = REP_LINKS[String(repId)];
+  if(!base) return "";
   return base + (tab ? "&tab=" + tab : "");
+}
+/* the roster's link buttons: the signed link, or a "no link" note that says why */
+function repLinkBtn(r, tab, label, title){
+  const url = repLink(r.RepID, tab);
+  if(url) return `<a class="btn sm" target="_blank" rel="noopener" href="${esc(url)}" title="${esc(title)}">${label}</a>`;
+  const why = !TEAM.key ? "enter the coach key to get the signed links"
+    : r.OnRoster === false ? "not on the Roster tab, so no link"
+    : "no signed link from the SharpNinja script yet (revoked, not set up, or it didn't answer): nothing unsigned is offered";
+  return `<span class="chip" style="color:var(--ink-faint)" title="${esc(why)}">no link</span>`;
 }
 /* a key just went in: share again. Unsent edits go up first (a moved copy
    then gets the usual "both of you edited" prompt) rather than being
@@ -2823,13 +2837,10 @@ function teamRowHtml(r){
     <td class="dt" style="font-size:12px">${fmtJoined(r.Joined)}</td>
     <td>${coachCellHtml(r)}</td>
     <td class="no-print no-export">${repSwCell(r)}</td>
-    <td class="no-print no-export"><a class="btn sm" target="_blank" rel="noopener"
-        href="${esc(repLink(r.RepID))}" title="${REP_LINKS[String(r.RepID)] ? "their signed personal link (good for 120 days): copy it to send it" : "unsigned: opens with your coach key"}">dashboard ↗</a>
+    <td class="no-print no-export">${repLinkBtn(r, "", "dashboard ↗", "their signed personal link (good for 120 days): copy it to send it")}
       <div style="margin-top:6px"><a href="#" data-repreissue="${esc(r.RepID)}" style="font-size:12px;color:var(--ink-faint)"
         title="retire every earlier link of this mentee and copy a new one">new link</a></div>
-      <div style="margin-top:6px"><a class="btn sm" target="_blank" rel="noopener"
-        href="${esc(repLink(r.RepID, "skills"))}"
-        title="their 1–10 self ratings across the 137 skills">skillset ↗</a></div>${
+      <div style="margin-top:6px">${repLinkBtn(r, "skills", "skillset ↗", "their 1–10 self ratings across the 137 skills")}</div>${
       r.OnRoster ? `<div style="margin-top:6px"><a href="#" data-repactive="${esc(r.RepID)}" data-to="${r.Active ? 0 : 1}"
         style="font-size:12px;color:${r.Active ? "var(--ink-faint)" : "var(--accent)"}">${r.Active ? "mark former" : "reactivate"}</a></div>` : ""}</td>
   </tr>`;

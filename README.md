@@ -270,13 +270,16 @@ secrets (names here, values only in Project Settings):
   `https://allinalan.github.io/sna-dashboard/?rep=<RepID>#k=<v>.<e>.<sig>`: `v` the
   mentee's link version, `e` the last day (120 days on), `sig` HMAC-SHA256 of
   `sna-link-v2|RepID|v|e`. The token is after `#`, so it never reaches a server or a
-  Referer. The Mentees roster's **dashboard ↗** / **skillset ↗** buttons use it, so the link
-  you copy there is the one to send. A revoked mentee gets no link.
+  Referer. The Mentees roster's **dashboard ↗** / **skillset ↗** buttons are that link, so the
+  link you copy there is the one to send. A revoked mentee, or a roster loaded before the
+  script answered, shows **no link** and why: the hub never builds an unsigned `?rep=` link.
 - **new link** on the roster retires every earlier link of that one mentee (the check-in
   script's `repLink` reissue) and copies the new one. Revoking is the registry sheet's
   Revoked column (Y). The Skills and hub scripts follow either change within a minute.
-- Wrong coach keys and bad links are counted (CacheService): 20 different wrong keys in 15
-  minutes pause coach access for 15 minutes, said as "locked", never as a wrong key.
+- Wrong guesses never shut out a right caller (the lockout fix, 2026-11-30): a right coach key
+  or link is accepted whatever wrong ones came before it. A wrong key or forged link is turned
+  away by the cheap checks and reads no sheet; wrong guesses are only counted (CacheService,
+  per kind, 15 minutes) and the 20th wrong key in a row writes one line to the execution log.
 - Anything else answers `{"ok":false,"error":"unauthorized","why":<reason>}` and writes nothing.
 
 Tests: `node tests/sna-auth.test.js` (the auth block), `node tests/hub-sync.test.js` (the

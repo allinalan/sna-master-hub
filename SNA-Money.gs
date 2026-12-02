@@ -5,22 +5,29 @@
  * settle-ups between Alan and Ben, one row each in the "SNA Money" Google
  * Sheet, receipts in the "SNA Money Receipts" Drive folder.
  *
- * Every call needs the key held in Script Properties as MONEY_KEY — the same
- * value as the coach key. This file lives in a public repo next to a public
- * page, so it holds no secrets; the script records its own sheet and folder
- * IDs in Script Properties the first time it needs them.
+ * Every call needs a coach key, checked by the SNA auth block further down
+ * (the same text as in the hub, Skills and check-in scripts, 2026-12-02):
+ * Alan's or Ben's own key, whose fingerprint is in the Script Property
+ * COACH_KEYS, or the old shared key in MONEY_KEY until it is deleted. A save
+ * is signed with the name the key carries, so an entry made with Ben's key
+ * reads Ben whatever the page sent; a named key that is neither Alan's nor
+ * Ben's is refused (this ledger is theirs). This file lives in a public repo
+ * next to a public page, so it holds no secrets; the script records its own
+ * sheet and folder IDs in Script Properties the first time it needs them.
  *
  * DEPLOY (once): script.google.com ▸ New project "SNA Money" ▸ paste this
  *   file ▸ Deploy ▸ New deployment ▸ Web app ▸ Execute as: Me ▸ Who has
  *   access: Anyone ▸ copy the /exec URL into MONEY_API in index.html.
- *   Project Settings ▸ Script properties ▸ MONEY_KEY = the coach key.
+ *   Project Settings ▸ Script properties ▸ COACH_KEYS = the same text as in
+ *   the other three scripts (sharpninja appsscript/coach_keys.py puts it on
+ *   the clipboard).
  * CHANGES: Deploy ▸ Manage deployments ▸ edit ▸ New version. Never a new
  *   deployment: the /exec URL would change under the live page.
  * Tests: node tests/money-backend.test.js
  * Design: docs/superpowers/specs/2026-09-16-money-tab-design.md
  */
 
-var VERSION = 3;
+var VERSION = 4;   // 4 = a key per coach (COACH_KEYS), saves signed with the key's name, authStatus
 
 /* The first 24 columns of the Ledger and Test tabs, in this order. */
 var HEAD = ['ID', 'Kind', 'Date', 'Campaign', 'Amount', 'Who', 'To', 'BenPct', 'Party', 'RepID', 'Plan', 'Rate',
@@ -76,10 +83,21 @@ function doPost(e) {
   return json_(out);
 }
 
+/* The page reads two answers: 'key not set' (no coach key in Script
+   Properties at all) and 'bad key' (this one isn't accepted). */
 function route_(b) {
-  var want = PropertiesService.getScriptProperties().getProperty('MONEY_KEY');
-  if (!want) return {ok: false, error: 'key not set'};
-  if (typeof b.key !== 'string' || b.key !== want) return {ok: false, error: 'bad key'};
+  var who = caller_(b);
+  if (!who || who.role !== 'coach') {
+    var c = coachCreds_();
+    return {ok: false, error: c.named.length || c.legacy.length ? 'bad key' : 'key not set'};
+  }
+  if (who.coach && !person_(who.coach)) return {ok: false, error: 'this ledger is Alan and Ben\'s, and this coach key is neither\'s'};
+  signBy_(b, who);                                              // a save made with Ben's key is Ben's
+  if (b.action === 'authStatus') {
+    var st = authStatus_(who);
+    st.ok = true; st.version = VERSION;
+    return st;
+  }
   if (b.book !== 'live' && b.book !== 'test') return {ok: false, error: 'book must be live or test'};
   switch (b.action) {
     case 'list':    return list_(b.book);
@@ -98,6 +116,330 @@ function locked_(fn) {
   if (!lock.tryLock(20000)) return {ok: false, error: 'the sheet is busy with another save — try again'};
   try { return fn(); } finally { lock.releaseLock(); }
 }
+
+/*SNA_AUTH_BEGIN*/
+/* ── Who is calling: SNA auth v2 (2026-11-30; a key per coach 2026-12-02) ──
+   THIS BLOCK IS THE SAME TEXT in four scripts: SNA-Skills-Sync.gs
+   (sna-dashboard), SharpNinja-Hub-Sync.gs and SNA-Money.gs (sna-master-hub)
+   and SharpNinja-Setup.gs (sharpninja, the check-in script). Change all four
+   together. Each repo's tests check the same hash and vectors, so a copy that
+   drifts fails a test.
+
+   A COACH sends their own coach key as `key` in the POST body. Every coach
+   (and the Mac jobs) has a key of their own, so one can be revoked or
+   replaced without touching anyone else's, and a write made with one is
+   signed with its name (signBy_). The keys are one Script Property, the same
+   text in all four scripts:
+       COACH_KEYS  {"Alan":"<fingerprint>","Alan:mac":"<fingerprint>","Ben":"<fingerprint>"}
+     label        a coach's name, then optionally ":" and a device; letters
+                  and digits. The name is what a write records as `by`, so
+                  "Alan:mac" (the Mac jobs' key) signs as Alan.
+     fingerprint  coachHash_(key): SHA-256 of "sna-coach-key|" + the key, as
+                  64 lowercase hex characters. It is not a key and nobody can
+                  sign in with it, so pasting it, or seeing it in Project
+                  Settings, gives nothing away.
+   A presented key is only ever compared if it is itself 22+ characters with
+   10+ different ones (128 bits of random base64url): a weaker one is refused
+   first, whatever COACH_KEYS holds. Revoking a coach = taking their entry out
+   of COACH_KEYS; nothing here is cached, so the next call already refuses it.
+   An entry whose fingerprint another entry (or an old shared key) also has
+   names nobody, so it is refused. Anything malformed turns off what it
+   touches and never lets more in.
+   THE OLD SHARED KEY: COACH_KEY (MONEY_KEY in SNA Money) is still accepted,
+   with no name, until it is deleted; a write made with it keeps the name
+   the page sent, as before. A shorter or plainer one is off.
+
+   A MENTEE sends `rep` and `k` from their personal link:
+       https://allinalan.github.io/sna-dashboard/?rep=<RepID>#k=<v>.<e>.<sig>
+     v    the mentee's link version. The private registry sheet's RepLinks tab
+          holds it (no row = 1). Raising it voids every older link of that one
+          mentee and nobody else's. Revoked=Y there refuses all of their links.
+     e    the last day the link works, in whole days since 1970-01-01 (UTC).
+          A link is minted for LINK_DAYS days; every text that carries a link
+          carries a fresh one, so an active mentee never sees one expire.
+     sig  HMAC-SHA256(secret, "sna-link-v2|" + RepID + "|" + v + "|" + e),
+          base64url, the first 32 characters (192 bits).
+   The part after # never reaches a server, a log or a Referer. The page reads
+   it, keeps it for the tab, and takes it out of the address bar.
+
+   Script Properties (names here; values only in Project Settings):
+     COACH_KEYS                   the coaches' key fingerprints (above)
+     COACH_KEY / MONEY_KEY        the old shared key, until it is deleted
+     REP_LINK_SECRET              43+ characters of random base64url (256 bits)
+     REP_LINK_SECRET_PREV         the secret before the last rotation (optional)
+     REP_LINK_SECRET_PREV_UNTIL   yyyy-mm-dd, the last day PREV still verifies
+     REP_LINK_REGISTRY_ID         the private "SNA Rep Links" spreadsheet
+   Anything missing or too weak fails closed: no coach, no mentee.
+
+   A RIGHT CREDENTIAL IS ALWAYS ACCEPTED, whatever wrong ones came before it
+   (the lockout fix, 2026-11-30). Wrong guesses used to pause the check for
+   everyone of that kind, which let anyone switch off every coach, one
+   mentee's links or the Mac jobs' feed key by sending junk. Now:
+   - what bounds an unauthenticated request is the ORDER of the checks: the
+     cheap ones first (the shape of the key or token, the constant-time key
+     compare, the link's HMAC, its dates), and the registry sheet only for a
+     link whose signature is already good. A wrong key or a forged link reads
+     no sheet and writes none.
+   - wrong guesses are COUNTED, never used to refuse: one CacheService number
+     per kind (coach, rep, feed), kept AUTH.failWindowS after the last one.
+     Reaching AUTH.warnAt[kind] writes one line to the script's execution log
+     (the kind and the count, nothing a caller sent). A wrong value is never
+     remembered and refused from memory: after a rotation, or a key changed
+     in one script before another, yesterday's wrong value is today's right
+     one.
+   No credential, token, key or fingerprint is ever written to a log, a sheet
+   or the cache. */
+var AUTH = {
+  coachKeysProp: 'COACH_KEYS', legacyProps: ['COACH_KEY', 'MONEY_KEY'],
+  secretProp: 'REP_LINK_SECRET', prevProp: 'REP_LINK_SECRET_PREV',
+  prevUntilProp: 'REP_LINK_SECRET_PREV_UNTIL', registryProp: 'REP_LINK_REGISTRY_ID',
+  registryTab: 'RepLinks', registryHead: ['RepID', 'Version', 'Revoked', 'UpdatedAt', 'UpdatedBy', 'Note'],
+  minCoach: 22, minCoachDistinct: 10, maxCoach: 200, maxCoachKeys: 20,
+  minSecret: 43, sigLen: 32, linkDays: 120, regCacheS: 60,
+  warnAt: { coach: 20, rep: 50, feed: 20 }, failWindowS: 900,
+  labelRe: /^([A-Za-z][A-Za-z0-9]{0,19})(?::[A-Za-z0-9]{1,20})?$/,
+  fpRe: /^[0-9a-f]{64}$/,
+  repIdRe: /^[A-Za-z0-9_.-]{1,40}$/,
+  tokenRe: /^([1-9][0-9]{0,5})\.([0-9]{5,6})\.([A-Za-z0-9_-]{32})$/,
+  dashboard: 'https://allinalan.github.io/sna-dashboard/'
+};
+var AUTH_WHY = '';   // why the last caller_ found nobody (see authWhy_)
+
+/* {role:'coach', coach:<the key's name; '' for the old shared key>, cred:<its
+   COACH_KEYS label, or the old key's property>} | {role:'rep', repId} |
+   null (then authWhy_() says why) */
+function caller_(body) {
+  AUTH_WHY = '';
+  body = body || {};
+  var hasKey = typeof body.key === 'string' && body.key !== '';
+  if (hasKey) {
+    var c = coachFor_(body.key);
+    if (c) return { role: 'coach', coach: c.name, cred: c.cred };
+  }
+  var hasLink = typeof body.rep === 'string' && body.rep !== '' && typeof body.k === 'string' && body.k !== '';
+  if (hasLink) {
+    var rep = verifiedRep_(body);
+    if (rep) { AUTH_WHY = ''; return { role: 'rep', repId: rep }; }
+    return null;
+  }
+  if (!AUTH_WHY) AUTH_WHY = 'no_credential';
+  return null;
+}
+/* no_credential · coach_key_invalid · link_invalid · link_replaced · link_expired · not_configured */
+function authWhy_() { return AUTH_WHY || 'no_credential'; }
+
+function authProps_() { return PropertiesService.getScriptProperties(); }
+
+/* the coach a presented key belongs to, {name, cred}, or null (AUTH_WHY then
+   says why). Script Properties are read on every call: a key taken out of
+   COACH_KEYS is refused by the very next one. */
+function coachFor_(key) {
+  var c = coachCreds_();
+  if (!c.named.length && !c.legacy.length) { AUTH_WHY = 'not_configured'; return null; }
+  var hit = null;
+  if (strongKey_(key)) {
+    var fp = coachHash_(key);
+    for (var i = 0; i < c.named.length; i++) if (sameText_(fp, c.named[i].fp)) hit = { name: c.named[i].name, cred: c.named[i].label };
+    for (var j = 0; j < c.legacy.length; j++) if (!hit && sameText_(fp, c.legacy[j].fp)) hit = { name: '', cred: c.legacy[j].prop };
+  }
+  if (hit) return hit;
+  authFail_('coach');
+  AUTH_WHY = 'coach_key_invalid';
+  return null;
+}
+/* the floor for every coach key, stored or presented: 22-200 characters, 10+ different */
+function strongKey_(k) {
+  k = String(k == null ? '' : k);
+  if (k.length < AUTH.minCoach || k.length > AUTH.maxCoach) return false;
+  var seen = {}, n = 0;
+  for (var i = 0; i < k.length; i++) if (!seen[k.charAt(i)]) { seen[k.charAt(i)] = 1; n++; }
+  return n >= AUTH.minCoachDistinct;
+}
+/* a key's fingerprint: SHA-256 of "sna-coach-key|" + key, 64 lowercase hex */
+function coachHash_(key) {
+  var d = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, 'sna-coach-key|' + key, Utilities.Charset.UTF_8), h = '';
+  for (var i = 0; i < d.length; i++) h += ('0' + (d[i] & 255).toString(16)).slice(-2);
+  return h;
+}
+/* every coach key this script takes, from Script Properties, on every call:
+   {named:[{label, name, fp}], legacy:[{prop, fp}], problems:[...], keysFp}.
+   keysFp is the first 16 characters of COACH_KEYS's own fingerprint, so the
+   guided script can check each script holds exactly the text it composed.
+   problems name properties and labels, never a key or a fingerprint. */
+function coachCreds_() {
+  var p = authProps_(), out = { named: [], legacy: [], problems: [], keysFp: '' }, list = [];
+  var raw = String(p.getProperty(AUTH.coachKeysProp) || '').trim();
+  if (raw) {
+    out.keysFp = coachHash_(raw).slice(0, 16);
+    var obj = null;
+    try { obj = JSON.parse(raw); } catch (err) { obj = null; }
+    if (!obj || typeof obj !== 'object' || obj instanceof Array) {
+      out.problems.push(AUTH.coachKeysProp + ' is not like {"Name":"fingerprint"}: no named coach key works.');
+    } else {
+      var bad = 0;
+      for (var label in obj) {
+        if (!Object.prototype.hasOwnProperty.call(obj, label)) continue;
+        var m = AUTH.labelRe.exec(label), fp = String(obj[label] == null ? '' : obj[label]).trim().toLowerCase();
+        if (!m || !AUTH.fpRe.test(fp) || list.length >= AUTH.maxCoachKeys) { bad++; continue; }
+        list.push({ label: label, name: m[1].charAt(0).toUpperCase() + m[1].slice(1).toLowerCase(), fp: fp });
+      }
+      if (bad) out.problems.push(bad + (bad === 1 ? ' entry' : ' entries') + ' in ' + AUTH.coachKeysProp +
+                                 ' not "Name" or "Name:device" with a 64-character fingerprint (or past ' + AUTH.maxCoachKeys + '): ignored.');
+    }
+  }
+  for (var i = 0; i < AUTH.legacyProps.length; i++) {
+    var k = String(p.getProperty(AUTH.legacyProps[i]) || '');
+    if (!k) continue;
+    if (strongKey_(k)) out.legacy.push({ prop: AUTH.legacyProps[i], fp: coachHash_(k) });
+    else out.problems.push(AUTH.legacyProps[i] + ' is weaker than ' + AUTH.minCoach + ' random characters: it is off.');
+  }
+  for (var a = 0; a < list.length; a++) {
+    var twice = false;
+    for (var b = 0; b < list.length; b++) if (b !== a && list[b].fp === list[a].fp) twice = true;
+    for (var c = 0; c < out.legacy.length; c++) if (out.legacy[c].fp === list[a].fp) twice = true;
+    if (twice) out.problems.push(AUTH.coachKeysProp + ' "' + list[a].label + '" is the same key as another entry or the old shared key,' +
+                                 ' so it names nobody: refused.');
+    else out.named.push(list[a]);
+  }
+  return out;
+}
+/* a write made with a named coach key is signed with that name, whatever the
+   page sent as `by`; the old shared key keeps the page's name; a mentee's
+   body is left as it is */
+function signBy_(body, who) {
+  if (body && who && who.role === 'coach' && who.coach) body.by = who.coach;
+  return body;
+}
+/* for a coach (the caller has to be one): the keys this script takes, by
+   label, and which one the caller used. Fingerprints are not keys. */
+function authStatus_(who) {
+  var c = coachCreds_();
+  return { you: { name: who.coach, key: who.cred },
+           keys: c.named.map(function (n) { return { label: n.label, name: n.name, fp: n.fp }; }),
+           oldShared: c.legacy.map(function (l) { return l.prop; }),
+           keysFp: c.keysFp, problems: c.problems };
+}
+
+/* the RepID a (rep, k) pair proves, or '' (AUTH_WHY then says why). The
+   cheap checks come first; the registry is read only for a link whose
+   signature is good and whose dates are inside the policy. */
+function verifiedRep_(body) {
+  var id = String(body.rep || '').trim(), k = String(body.k || '').trim();
+  var m = AUTH.tokenRe.exec(k);
+  if (!AUTH.repIdRe.test(id) || !m) { AUTH_WHY = 'link_invalid'; return ''; }
+  var v = Number(m[1]), e = Number(m[2]), sig = m[3];
+  var secrets = linkSecrets_();
+  if (!secrets.length) { AUTH_WHY = 'not_configured'; return ''; }
+  var good = false;
+  for (var i = 0; i < secrets.length; i++) if (sameText_(sig, linkSig_(secrets[i], id, v, e))) good = true;
+  if (!good) { authFail_('rep'); AUTH_WHY = 'link_invalid'; return ''; }
+  var today = authDay_();
+  if (today > e) { AUTH_WHY = 'link_expired'; return ''; }
+  if (e > today + AUTH.linkDays + 1) { AUTH_WHY = 'link_invalid'; return ''; }
+  var st = linkState_(id);
+  if (!st) { AUTH_WHY = 'not_configured'; return ''; }
+  if (st.off || v > st.v) { AUTH_WHY = 'link_invalid'; return ''; }
+  if (v < st.v) { AUTH_WHY = 'link_replaced'; return ''; }
+  return id;
+}
+
+/* [current] or [current, previous] while the previous one is still honoured */
+function linkSecrets_() {
+  var p = authProps_(), out = [];
+  var cur = String(p.getProperty(AUTH.secretProp) || '');
+  if (cur.length >= AUTH.minSecret) out.push(cur);
+  var prev = String(p.getProperty(AUTH.prevProp) || ''), until = String(p.getProperty(AUTH.prevUntilProp) || '');
+  var mu = /^(\d{4})-(\d{2})-(\d{2})$/.exec(until);
+  if (out.length && prev.length >= AUTH.minSecret && mu &&
+      authDay_() <= Math.floor(Date.UTC(+mu[1], +mu[2] - 1, +mu[3]) / 86400000)) out.push(prev);
+  return out;
+}
+function linkSig_(secret, repId, v, e) {
+  var mac = Utilities.computeHmacSha256Signature('sna-link-v2|' + repId + '|' + v + '|' + e, secret, Utilities.Charset.UTF_8);
+  return Utilities.base64EncodeWebSafe(mac).replace(/=+$/, '').slice(0, AUTH.sigLen);
+}
+function authDay_() { return Math.floor(Date.now() / 86400000); }
+
+/* RepID (any case) -> {v, off}, from the registry sheet, cached AUTH.regCacheS
+   seconds. null when no registry is configured or it can't be read. */
+function linkRegistry_() {
+  var id = String(authProps_().getProperty(AUTH.registryProp) || '');
+  if (!id) return null;
+  var cache = null, hit = null;
+  try { cache = CacheService.getScriptCache(); hit = cache.get('authreg:v2'); } catch (ignore) {}
+  if (hit) { try { return JSON.parse(hit); } catch (ignore) {} }
+  var map = {};
+  try {
+    var sh = SpreadsheetApp.openById(id).getSheetByName(AUTH.registryTab);
+    if (!sh) return null;
+    var last = sh.getLastRow();
+    var head = sh.getRange(1, 1, 1, 3).getValues()[0];
+    if (String(head[0]).trim() !== 'RepID' || String(head[1]).trim() !== 'Version') return null;
+    var rows = last >= 2 ? sh.getRange(2, 1, last - 1, 3).getValues() : [];
+    for (var i = 0; i < rows.length; i++) {
+      var rid = String(rows[i][0] || '').trim().toLowerCase();
+      if (!rid) continue;
+      map[rid] = { v: Math.max(1, Math.floor(Number(rows[i][1])) || 1),
+                   off: /^(y|yes|true|1|revoked|off)$/i.test(String(rows[i][2] == null ? '' : rows[i][2]).trim()) };
+    }
+  } catch (err) { return null; }
+  try { if (cache) cache.put('authreg:v2', JSON.stringify(map), AUTH.regCacheS); } catch (ignore) {}
+  return map;
+}
+function linkState_(repId) {
+  var reg = linkRegistry_();
+  if (!reg) return null;
+  return reg[String(repId).toLowerCase()] || { v: 1, off: false };
+}
+/* a fresh personal link for one RepID: {repId, v, e, k, url, revoked}, or null
+   when there is no secret or no registry to mint it from */
+function mintLink_(repId) {
+  var id = String(repId == null ? '' : repId).trim();
+  if (!AUTH.repIdRe.test(id)) return null;
+  var secrets = linkSecrets_(), st = linkState_(id);
+  if (!secrets.length || !st) return null;
+  if (st.off) return { repId: id, v: st.v, revoked: true };          // a revoked mentee gets no link
+  var e = authDay_() + AUTH.linkDays, k = st.v + '.' + e + '.' + linkSig_(secrets[0], id, st.v, e);
+  return { repId: id, v: st.v, e: e, k: k, revoked: false,
+           url: AUTH.dashboard + '?rep=' + encodeURIComponent(id) + '#k=' + k };
+}
+
+/* wrong guesses, counted (CacheService): telemetry only. Nothing reads these
+   to refuse anyone, so a cache that is down or full changes no answer. One
+   number per kind, whatever was sent, so junk can't fill the cache. */
+function authFailKey_(kind) { return 'authfail:' + kind; }
+function authFailCount_(kind) {
+  try { return Number(CacheService.getScriptCache().get(authFailKey_(kind)) || 0); }
+  catch (err) { return 0; }
+}
+function authFail_(kind) {
+  try {
+    var c = CacheService.getScriptCache(), key = authFailKey_(kind), n = Number(c.get(key) || 0) + 1;
+    c.put(key, String(n), AUTH.failWindowS);
+    if (n === AUTH.warnAt[kind])
+      console.warn('SNA auth: ' + n + ' wrong ' + kind + ' credentials within ' + Math.round(AUTH.failWindowS / 60) +
+                   ' minutes of each other (counted only; every right credential is still accepted)');
+  } catch (ignore) {}
+}
+/* compares two strings in time that doesn't depend on where they differ:
+   both are hashed first, so the loop always runs over 32 bytes */
+function sameText_(a, b) {
+  var x = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(a), Utilities.Charset.UTF_8);
+  var y = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(b), Utilities.Charset.UTF_8);
+  var diff = x.length ^ y.length;
+  for (var i = 0; i < x.length && i < y.length; i++) diff |= (x[i] ^ y[i]);
+  return diff === 0;
+}
+/* what setup() prints about the properties: names and states, never values */
+function authSetupNotes_() {
+  var c = coachCreds_(), notes = c.problems.slice();
+  if (!c.named.length && !c.legacy.length)
+    notes.push('No coach key works (' + AUTH.coachKeysProp + ', or the old ' + AUTH.legacyProps.join(' / ') + '): coach access is off.');
+  if (!linkSecrets_().length) notes.push(AUTH.secretProp + ' is missing or shorter than ' + AUTH.minSecret + ' characters: no mentee link verifies.');
+  if (!linkRegistry_()) notes.push(AUTH.registryProp + ' is missing, or its ' + AUTH.registryTab + ' tab is not readable: no mentee link verifies.');
+  return notes;
+}
+/*SNA_AUTH_END*/
 
 /* ── actions ────────────────────────────────────────────────────────── */
 function list_(book) {

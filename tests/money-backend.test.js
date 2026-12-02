@@ -8,10 +8,17 @@
 const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const {makeGas, loadGs} = require("./gas-fakes.js");
 
 const GS = path.join(__dirname, "..", "SNA-Money.gs");
-const KEY = "test-key";
+/* the old shared key (MONEY_KEY), invented: 22+ characters with 10+ different ones,
+   the floor every coach key has to meet since SNA Money uses the SNA auth block (2026-12-02) */
+const KEY = "test-money-key-not-real";
+/* a key per coach (2026-12-02): invented keys and their fingerprints in COACH_KEYS */
+const fp = key => crypto.createHash("sha256").update("sna-coach-key|" + key, "utf8").digest("hex");
+const ALAN = "aLn7-Qx2wE9rT4yU8iO3pZk1", BEN = "bEn5_Hj8kL2mN6bV9cX4zS7d", MAC = "mAc3-Pq6wR1tY5uI0oP8aS2d", CARO = "cAr0-Zx8vB3nM6qW1eR5tY9u";
+const KEYS = JSON.stringify({Alan:fp(ALAN), "Alan:mac":fp(MAC), Ben:fp(BEN), Caro:fp(CARO)});
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const OTHER = Buffer.from("a different receipt, same name").toString("base64");
 
@@ -36,7 +43,7 @@ const historyActions = t => { const h = t.tab("History"); if(!h) return []; retu
 
 const cases = [
   ["GET is a liveness check with no data", () => {
-    assert.deepStrictEqual(setup().api.get(), {ok:true, service:"SNA Money", version:3});
+    assert.deepStrictEqual(setup().api.get(), {ok:true, service:"SNA Money", version:4});
   }],
   ["without MONEY_KEY every call says the key isn't set", () => {
     const t = setup({props:{}});
@@ -65,6 +72,67 @@ const cases = [
     const t = setup();
     assert.deepStrictEqual(t.call("list"), {ok:true, entries:[], problems:[], splits:[], splitProblems:[], buyout:null, buyoutProblem:"", sheetUrl:""});
     assert.strictEqual(t.gas.state.spreadsheets.size, 0);
+  }],
+  ["a weak MONEY_KEY is off: the same floor as every coach key, so nothing is accepted with it", () => {
+    for(const weak of ["test-key", "aaaaaaaaaaaaaaaaaaaaaaaaaaaa"]){
+      const t = setup({props:{MONEY_KEY:weak}});
+      assert.deepStrictEqual(t.api.call({key:weak, book:"live", action:"list"}), {ok:false, error:"key not set"});
+    }
+  }],
+  ["each coach's own key works, and an entry is signed with the key's name whatever the page sent", () => {
+    const t = setup({props:{MONEY_KEY:KEY, COACH_KEYS:KEYS}});
+    const r = t.api.call({key:BEN, book:"live", action:"save", by:"Alan", entry:income()});
+    assert.strictEqual(r.ok, true, JSON.stringify(r));
+    assert.deepStrictEqual([r.entry.createdBy, r.entry.updatedBy], ["Ben", "Ben"]);
+    const u = t.api.call({key:ALAN, book:"live", action:"save", by:"Ben", entry:income({amount:300}), rev:1});
+    assert.deepStrictEqual([u.ok, u.entry.createdBy, u.entry.updatedBy], [true, "Ben", "Alan"]);
+    const h = t.tab("History");
+    assert.deepStrictEqual(h.getRange(2, 2, 2, 1).getValues().map(x => x[0]), ["Ben", "Alan"]);
+    assert.strictEqual(t.api.call({key:BEN, book:"live", action:"list"}).entries.length, 1);
+  }],
+  ["the Mac jobs' key (Alan:mac) signs as Alan, as the CFO's ledger entries must be", () => {
+    const t = setup({props:{COACH_KEYS:KEYS}});
+    const r = t.api.call({key:MAC, book:"live", action:"save", by:"Alan", entry:expense()});
+    assert.deepStrictEqual([r.ok, r.entry.createdBy], [true, "Alan"]);
+  }],
+  ["the old shared MONEY_KEY still works until it is deleted, and keeps the name the page sent", () => {
+    const t = setup({props:{MONEY_KEY:KEY, COACH_KEYS:KEYS}});
+    assert.strictEqual(t.call("save", {by:"Ben", entry:income()}).entry.createdBy, "Ben");
+    assert.match(t.call("save", {by:"Carl", entry:income({id:"mtest0009"})}).error, /who are you/);
+    t.gas.state.props.delete("MONEY_KEY");
+    assert.deepStrictEqual(t.call("list"), {ok:false, error:"bad key"});
+    assert.strictEqual(t.api.call({key:BEN, book:"live", action:"list"}).ok, true);
+  }],
+  ["a coach key that is neither Alan's nor Ben's opens nothing here: this ledger is theirs", () => {
+    const t = setup({props:{COACH_KEYS:KEYS}});
+    for(const action of ["list", "save", "authStatus"]){
+      const r = t.api.call({key:CARO, book:"live", action, by:"Ben", entry:income()});
+      assert.strictEqual(r.ok, false, action);
+      assert.match(r.error, /Alan and Ben/, action);
+    }
+    assert.strictEqual(t.gas.state.spreadsheets.size, 0);
+  }],
+  ["Ben's entry taken out of COACH_KEYS: his key is refused from the next call on", () => {
+    const t = setup({props:{COACH_KEYS:KEYS}});
+    assert.strictEqual(t.api.call({key:BEN, book:"live", action:"list"}).ok, true);
+    t.gas.state.props.set("COACH_KEYS", JSON.stringify({Alan:fp(ALAN), "Alan:mac":fp(MAC)}));
+    assert.deepStrictEqual(t.api.call({key:BEN, book:"live", action:"list"}), {ok:false, error:"bad key"});
+    assert.strictEqual(t.api.call({key:ALAN, book:"live", action:"list"}).ok, true);
+  }],
+  ["authStatus tells a coach which keys SNA Money holds, by name, never a key, without needing a book", () => {
+    const t = setup({props:{MONEY_KEY:KEY, COACH_KEYS:KEYS}});
+    const s = t.api.call({key:MAC, action:"authStatus"});
+    assert.deepStrictEqual([s.ok, s.version, s.you.name, s.you.key], [true, 4, "Alan", "Alan:mac"]);
+    assert.deepStrictEqual(s.keys.map(k => k.label), ["Alan", "Alan:mac", "Ben", "Caro"]);
+    assert.deepStrictEqual(s.oldShared, ["MONEY_KEY"]);
+    assert.strictEqual(s.keysFp, fp(KEYS).slice(0, 16));
+    for(const k of [ALAN, BEN, MAC, KEY]) assert.ok(!JSON.stringify(s).includes(k));
+    assert.deepStrictEqual(t.api.call({action:"authStatus"}), {ok:false, error:"bad key"});
+  }],
+  ["SNA Money carries the same SNA auth block as the other scripts (sna-auth.test.js pins it)", () => {
+    const src = fs.readFileSync(GS, "utf8");
+    assert.strictEqual((src.match(/\/\*SNA_AUTH_BEGIN\*\//g) || []).length, 1);
+    assert.ok(!/MONEY_KEY'\)|b\.key !== want/.test(src.replace(/\/\*[\s\S]*?\*\//g, "")), "a second, older key check is left in");
   }],
   ["a save has to be signed Alan or Ben", () => {
     const t = setup();

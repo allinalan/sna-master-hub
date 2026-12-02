@@ -215,10 +215,13 @@ The header shows `shared · Ben 3m ago` instead of `seed data`.
 
 The shared copy lives in the Google Sheet **SNA Master Hub Data**, written by the
 Apps Script project **SharpNinja Hub** ([`SharpNinja-Hub-Sync.gs`](SharpNinja-Hub-Sync.gs)).
-The first time you open the hub it asks whether you're Alan or Ben, so edits get labelled.
+Edits are labelled with the name your coach key carries (2026-12-02: each coach has their own key, and the
+shared copy says whose it is on every read). Only a browser still on the old shared key, with no name kept,
+is asked once whether you're Alan or Ben.
 
-**Sharing needs the coach key** (since 2026-11-30): the same key the Mentees tab asks
-for once. Without it the header reads `not shared — enter the coach key on Mentees`,
+**Sharing needs a coach key** (since 2026-11-30): the key you sign in with once on the
+Mentees tab (your name + your own key; Apple Passwords or Chrome fills both from an entry saved
+for allinalan.github.io). Without it the header reads `not shared — enter the coach key on Mentees`,
 one toast says so, and everything you change stays on this computer; enter the key and
 those changes go up (if the other coach saved meanwhile you get the usual prompt).
 
@@ -246,13 +249,14 @@ tell Ben from Ben.
 **Who may read and write the shared copy** (2026-11-30, SNA auth v2). The page and the
 script are public, so neither holds a secret; the old shared word in the page source is no
 longer read. The rules are the `SNA_AUTH` block in `SharpNinja-Hub-Sync.gs`, the same text
-as in the dashboard's Skills script and the SharpNinja check-in script
-(`tests/sna-auth.test.js` pins its hash). The script's **Script properties** hold the
+as in SNA Money (`SNA-Money.gs`, since 2026-12-02), the dashboard's Skills script and the SharpNinja
+check-in script (`tests/sna-auth.test.js` pins its hash and checks SNA Money carries the same block). The script's **Script properties** hold the
 secrets (names here, values only in Project Settings):
 
 | Property | What it is |
 |---|---|
-| `COACH_KEY` | the coach key: 22+ characters of random base64url (128 bits). The value the Mentees tab asks for; the Money script keeps the same as `MONEY_KEY`. A shorter or plainer value turns coach access off. |
+| `COACH_KEYS` | (2026-12-02) each coach's own key, as fingerprints: `{"Alan":"<fp>","Alan:mac":"<fp>","Ben":"<fp>"}`, the **same text** in all four scripts (check-in, Skills, hub, SNA Money). A fingerprint is SHA-256 of `sna-coach-key|` + the key, not a key. The label's name is what writes record as `by`. `appsscript/coach_keys.py` (sharpninja) makes the keys and puts this text on the clipboard; runbook: sharpninja `docs/COACH-KEYS-RUNBOOK.md`. |
+| `COACH_KEY` | the old shared coach key (22+ random characters; the Money script's `MONEY_KEY`): still accepted, with no name, until the switch deletes it. A shorter or plainer value is off. |
 | `REP_LINK_SECRET` | 43+ random characters (256 bits), the **same value** as in the Skills and check-in scripts; it signs the mentees' personal links |
 | `REP_LINK_SECRET_PREV`, `REP_LINK_SECRET_PREV_UNTIL` | only during a rotation: the old secret and the last day (yyyy-mm-dd) it still verifies |
 | `REP_LINK_REGISTRY_ID` | the private "SNA Rep Links" sheet (the check-in script's `setupRepLinks()` makes it): each mentee's link version, and Revoked=Y |
@@ -382,7 +386,7 @@ rest of the dashboard's data.
 
 ### Testing it
 
-`node tools/dev-server.js` serves the tab at `http://localhost:8830/#scripts` (coach key `dev`)
+`node tools/dev-server.js` serves the tab at `http://localhost:8830/#scripts` (coach key `dev-only-coach-key-0123456789`)
 running the check-in script's own `SCRIPTS` block on an in-memory library; uploaded files are
 served back from memory. It finds the script in a `sharpninja` checkout beside this repo, then
 in `~/automations/sharpninja`; `SNA_GS=/path/to/SharpNinja-Setup.gs` points it anywhere else.
@@ -525,10 +529,10 @@ campaign until it is.
 | The web app | Apps Script project **SNA Money**, code in [`SNA-Money.gs`](SNA-Money.gs); its `/exec` URL is `MONEY_API` in `index.html` |
 | The ledger | Google Sheet **SNA Money** in Alan's Drive — tabs **Ledger**, **Splits**, **Buyout**, **History**, **Test**, **Test Splits** and **Test Buyout**. Only the published hub (allinalan.github.io) reads and writes **Ledger**, **Splits** and **Buyout**; any other copy of the page — your machine, a file, a LAN address — uses the **Test** ones, and says so in a yellow badge. |
 | Receipts | Drive folder **SNA Money Receipts** (test receipts in its **Test** folder) |
-| The key | Script property `MONEY_KEY` in the SNA Money project — the same value as the coach key. The script records the sheet and folder IDs as script properties itself (`MONEY_SHEET_ID`, `MONEY_FOLDER_ID`, `MONEY_TEST_FOLDER_ID`). |
+| The keys | Script property `COACH_KEYS` in the SNA Money project, the same text as in the hub, Skills and check-in scripts (the SNA auth block, 2026-12-02); the old shared `MONEY_KEY` until the switch. An entry is signed with the name its key carries, and a key that is neither Alan's nor Ben's opens nothing here. The script records the sheet and folder IDs as script properties itself (`MONEY_SHEET_ID`, `MONEY_FOLDER_ID`, `MONEY_TEST_FOLDER_ID`). |
 
-Changing the coach key? Change `MONEY_KEY` to match, or the Money tab will say the sheet
-doesn't accept the key.
+Changing a coach key? `coach_keys.py new <Name>` (sharpninja) puts the same `COACH_KEYS` in all four
+scripts, SNA Money included, and reads each back; otherwise the Money tab says the sheet doesn't accept the key.
 
 After editing `SNA-Money.gs`, paste it into the project and **Deploy ▸ Manage deployments ▸
 edit ▸ New version**. A new deployment would change the `/exec` URL. (Version 2 of the script
@@ -552,7 +556,7 @@ node tools/dev-server.js
 
 The backend test runs `SNA-Money.gs` on fake Apps Script services; the math test runs the
 settlement arithmetic out of `index.html`. The dev server serves this page at
-`http://localhost:8830/#money` (coach key `dev`) with hub sync switched off and both backends
+`http://localhost:8830/#money` (coach key `dev-only-coach-key-0123456789`) with hub sync switched off and both backends
 replaced by in-memory fakes — invented mentees and the real `SNA-Money.gs` — so nothing it does
 reaches Google. It refuses to start if it can't switch all three off.
 
@@ -706,7 +710,7 @@ node tests/rep-switches.test.js
 ```
 
 `node tools/dev-server.js` fakes the switches too (two mentees start with one off), so the pills
-can be clicked at `http://localhost:8830/#team` with the coach key `dev`. Design and the sending
+can be clicked at `http://localhost:8830/#team` with the coach key `dev-only-coach-key-0123456789`. Design and the sending
 side: `docs/rep-switches.md` in the private `sharpninja` repo.
 
 ## Moving a mentee to another program
@@ -742,7 +746,7 @@ The pure half is the `PROG` block of `index.html`:
 node tests/program-edit.test.js
 ```
 
-`node tools/dev-server.js` fakes the move (coach key `dev`, `http://localhost:8830/#team`);
+`node tools/dev-server.js` fakes the move (coach key `dev-only-coach-key-0123456789`, `http://localhost:8830/#team`);
 `NO_PROGRAM=1 node tools/dev-server.js` shows the page against a script without it.
 
 ## What each mentee pays
@@ -782,7 +786,7 @@ The pure half is the `PAY` block of `index.html`:
 node tests/pay-plan.test.js
 ```
 
-`node tools/dev-server.js` fakes the column (coach key `dev`, `http://localhost:8830/#team`);
+`node tools/dev-server.js` fakes the column (coach key `dev-only-coach-key-0123456789`, `http://localhost:8830/#team`);
 `NO_PAY=1 node tools/dev-server.js` shows the page against a script that predates it.
 
 ## How it looks (the rules to keep)

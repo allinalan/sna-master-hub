@@ -11,7 +11,7 @@
 //   BASE=http://localhost:8830/ node tools/design-check.js
 //                                           use a dev server that's already running
 //
-// It unlocks the coach boards with the dev server's key ("dev"), so it only ever runs
+// It unlocks the coach boards with the dev server's key (KEY below), so it only ever runs
 // against tools/dev-server.js on this machine: a BASE that isn't one is refused before a
 // page opens. It never turns an automation switch ON (on the real sheet that starts real
 // sends, which is why the hub asks first): a switch's look is checked on a copy with the
@@ -67,7 +67,7 @@ const os = require("os");
 const path = require("path");
 const {spawn} = require("child_process");
 
-const KEY = "dev";                                 // tools/dev-server.js's coach key
+const KEY = "dev-only-coach-key-0123456789";        // tools/dev-server.js's coach key
 const args = new Set(process.argv.slice(2));
 for(const a of args) if(!["--chrome", "--headed"].includes(a)) die(`unknown option ${a} (try --chrome or --headed)`);
 

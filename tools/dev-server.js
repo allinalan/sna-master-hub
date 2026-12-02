@@ -3,7 +3,7 @@
 // Call Attendance make-ups can be driven end to end without touching Google or
 // the shared hub copy.
 //
-//   node tools/dev-server.js        → http://localhost:8830/#money   (coach key: dev)
+//   node tools/dev-server.js        → http://localhost:8830/#money   (coach key: dev-only-coach-key-0123456789)
 //                                     http://localhost:8830/#attend
 //
 // The page it serves is index.html with three constants rewritten; nothing in
@@ -16,7 +16,8 @@
 // page that talks to the real backends.
 //
 //   SLOW=1500 node tools/dev-server.js      every backend reply takes 1.5 s
-//   MONEY_KEY=other node tools/dev-server.js the money script expects a different key than the roster
+//   MONEY_KEY=other-dev-key-9876543210 node tools/dev-server.js   the money script expects a different key
+//                                           than the roster (any coach key is 22+ characters, 10+ different)
 //   NO_KEY=1 node tools/dev-server.js        the money script has no MONEY_KEY set at all
 //   NO_PAY=1 node tools/dev-server.js        the check-in script predates the Pay column: the roster
 //                                           carries no Pay and setPayPlan is an unknown action
@@ -45,7 +46,7 @@ const {makeGas, loadGs} = require("../tests/gas-fakes.js");
 const ROOT = path.join(__dirname, "..");
 const PORT = Number(process.env.PORT || 8830);
 const SLOW = Number(process.env.SLOW || 0);
-const KEY = "dev";
+const KEY = "dev-only-coach-key-0123456789";        // the SNA auth block's floor: 22+ characters, 10+ different
 
 const REWRITES = [
   [/(url:\s*)"https:\/\/script\.google\.com\/macros\/s\/[^"]+\/exec"/, '$1""', "SYNC.url"],

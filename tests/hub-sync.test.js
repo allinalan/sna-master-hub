@@ -18,6 +18,10 @@ const TODAY = () => Math.floor(Date.now() / 86400000);
 /* a personal link token: v.e.HMAC-SHA256(secret, "sna-link-v2|id|v|e"), computed independently */
 const sig = (id, secret, v, e) => repToken(secret || SECRET, id, v || 1, e || TODAY() + 120);
 const repAuth = id => ({rep:id, k:sig(id)});
+/* a key per coach (2026-12-02): invented keys and their fingerprints in COACH_KEYS */
+const fp = key => crypto.createHash("sha256").update("sna-coach-key|" + key, "utf8").digest("hex");
+const ALAN = "aLn7-Qx2wE9rT4yU8iO3pZk1", BEN = "bEn5_Hj8kL2mN6bV9cX4zS7d", MAC = "mAc3-Pq6wR1tY5uI0oP8aS2d";
+const KEYS = JSON.stringify({Alan:fp(ALAN), "Alan:mac":fp(MAC), Ben:fp(BEN)});
 
 /* an invented hub copy, with something private in every corner */
 const HUB = () => ({
@@ -58,7 +62,7 @@ const cases = [
     for(const q of [{}, {token:"legacy-shared-word"}, {key:COACH}]){
       const j = api.get(q);
       assert.strictEqual(j.ok, true);
-      assert.strictEqual(j.api, 3);
+      assert.strictEqual(j.api, 4);
       const s = JSON.stringify(j);
       for(const p of PRIVATE) assert.ok(!s.includes(p), p);
       assert.ok(!s.includes("checkins") && !s.includes("business") && !s.includes("marks") && !s.includes("expected"));
@@ -213,6 +217,43 @@ const cases = [
     assert.strictEqual(call({action:"save", key:"sna2026", baseRev:0, data:HUB()}).error, "unauthorized");
   }],
 
+  ["each coach's own key reads the copy and is told its name; the old shared key reads it with no name", () => {
+    const {call} = boot({COACH_KEY:COACH, COACH_KEYS:KEYS, REP_LINK_SECRET:SECRET});
+    const ben = call({action:"read", key:BEN});
+    assert.deepStrictEqual([ben.ok, ben.role, ben.coach], [true, "coach", "Ben"]);
+    assert.deepStrictEqual(ben.data, HUB());
+    assert.strictEqual(call({action:"read", key:MAC}).coach, "Alan");
+    assert.strictEqual(call({action:"read", key:COACH}).coach, "");
+  }],
+  ["a save with a coach's own key is signed with its name, whatever the page sent; the old shared key keeps the page's", () => {
+    const {call} = boot({COACH_KEY:COACH, COACH_KEYS:KEYS, REP_LINK_SECRET:SECRET});
+    assert.strictEqual(call({action:"save", key:BEN, baseRev:1, by:"Alan", data:HUB()}).ok, true);
+    assert.strictEqual(call({action:"read", key:ALAN}).by, "Ben");
+    const stale = call({action:"save", key:ALAN, baseRev:1, by:"someone", data:HUB()});
+    assert.strictEqual(stale.conflict, true);
+    assert.strictEqual(stale.by, "Ben");                                // the conflict names who really saved
+    assert.strictEqual(call({action:"save", key:COACH, baseRev:2, by:"Coach A", data:HUB()}).ok, true);
+    assert.strictEqual(call({action:"read", key:BEN}).by, "Coach A");
+  }],
+  ["Ben's entry taken out of COACH_KEYS: his key reads and saves nothing from the next call on", () => {
+    const {call, gas} = boot({COACH_KEYS:KEYS, REP_LINK_SECRET:SECRET}, false);
+    assert.strictEqual(call({action:"read", key:BEN}).ok, true);
+    gas.state.props.set("COACH_KEYS", JSON.stringify({Alan:fp(ALAN), "Alan:mac":fp(MAC)}));
+    assert.strictEqual(call({action:"read", key:BEN}).why, "coach_key_invalid");
+    assert.strictEqual(call({action:"save", key:BEN, baseRev:0, data:HUB()}).error, "unauthorized");
+    assert.strictEqual(call({action:"read", key:ALAN}).ok, true);
+  }],
+  ["authStatus: a coach is told which coach keys this copy holds, by name, never a key; a mentee or nobody is refused", () => {
+    const {call} = boot({COACH_KEY:COACH, COACH_KEYS:KEYS, REP_LINK_SECRET:SECRET});
+    const s = call({action:"authStatus", key:MAC});
+    assert.deepStrictEqual([s.ok, s.api, s.you.name, s.you.key], [true, 4, "Alan", "Alan:mac"]);
+    assert.deepStrictEqual(s.keys.map(k => k.label), ["Alan", "Alan:mac", "Ben"]);
+    assert.deepStrictEqual(s.oldShared, ["COACH_KEY"]);
+    assert.strictEqual(s.keysFp, fp(KEYS).slice(0, 16));
+    for(const k of [ALAN, BEN, MAC, COACH]) assert.ok(!JSON.stringify(s).includes(k));
+    assert.strictEqual(call(Object.assign({action:"authStatus"}, repAuth("t01"))).why, "coach_only");
+    assert.strictEqual(call({action:"authStatus"}).why, "no_credential");
+  }],
   ["an unknown action or a body that isn't JSON is an error, not a crash", () => {
     const {api, call} = boot();
     assert.strictEqual(call({action:"wipe", key:COACH}).error, "unknown action");

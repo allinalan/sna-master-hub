@@ -347,6 +347,7 @@ table.grid tr.nocall td{color:var(--ink-faint);font-style:italic}
 .gate .en-t{font-family:var(--serif);font-size:22px;font-weight:600;letter-spacing:-.015em}
 .gate .en-l{font-size:13px;color:var(--ink-soft);margin:8px 0 18px;line-height:1.55}
 .gate .en-l .gate-err{color:var(--bad);margin-top:8px}
+.gate .gate-form{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center}
 /* loading: placeholder rows shaped like the board on its way. They stay invisible for
    the first 300 ms, so a quick load never flashes them, then fade in and breathe. */
 .page-head+.skel,.page-head+.empty-note{margin-top:28px}
@@ -2663,13 +2664,22 @@ function coachNames(){
   return names.length ? names : ["Alan", "Ben"];
 }
 
+/* The key box is a real sign-in form (2026-12-02): your name as the user name,
+   your own coach key as the password, so Apple Passwords or Chrome fills both
+   with one tap from an entry saved for allinalan.github.io. Submitting it is
+   what teamUnlock() does; the name only labels edits until the shared copy
+   says which coach the key belongs to (the key decides, not the box). */
 function keyGateHtml(why){
+  const who = whoAmI() === "someone" ? "" : whoAmI();
   return `<div class="gate">
     <div class="en-t">Coach access</div>
     <div class="en-l">${why || "This board shows phone numbers and emails, so it stays locked."}
-      Enter the coach key once — this browser will remember it.${TEAM.err ? `<div class="gate-err">${esc(TEAM.err)}</div>` : ""}</div>
-    <input class="search" id="teamKey" type="password" placeholder="coach key" style="width:240px">
-    <button class="btn primary" data-teamact="unlock">Unlock</button>
+      Sign in once with your own coach key — this browser will remember it.${TEAM.err ? `<div class="gate-err">${esc(TEAM.err)}</div>` : ""}</div>
+    <form class="gate-form" data-teamform method="post" action="#">
+      <input class="search" id="teamWho" name="username" autocomplete="username" placeholder="your name" value="${esc(who)}" style="width:140px">
+      <input class="search" id="teamKey" name="password" type="password" autocomplete="current-password" placeholder="coach key" style="width:240px">
+      <button class="btn primary" type="submit">Unlock</button>
+    </form>
   </div>`;
 }
 /* An empty board: what's missing on a line of its own, why or what to do under it,
@@ -3277,18 +3287,12 @@ document.addEventListener("click", async e => {
   if(!act) return;
   e.preventDefault();
   const kind = act.dataset.teamact;
-  if(kind === "unlock"){
-    const v = ($("#teamKey") || {}).value || "";
-    if(!v.trim()) return;
-    TEAM.key = v.trim(); localStorage.setItem("sna_coach_key", TEAM.key);
-    TEAM.rows = null; ASSIGN.rows = null; SCRIPTS.lib = null; SCRIPTS.err = ""; MONEY.entries = null; MONEY.err = ""; teamLoad();
-    syncResume();
-  }
   if(kind === "reload"){ TEAM.rows = null; teamLoad(); }
   if(kind === "swretry"){ TEAM.sw = null; TEAM.swErr = ""; swLoad(); }
   if(kind === "former"){ UI.teamFormer = !UI.teamFormer; render(); }
   if(kind === "lock"){
     TEAM.key = ""; TEAM.rows = null; ASSIGN.rows = null; SCRIPTS.lib = null; SCRIPTS.form = null; MONEY.entries = null; MONEY.err = ""; localStorage.removeItem("sna_coach_key");
+    keyName("");
     REP_LINKS = {}; SYNC_LOCKED = "nokey"; if(syncOn()) syncStatus("not shared — enter the coach key on Mentees", "warn");
     render(); toast("Key forgotten on this device");
   }
@@ -3514,11 +3518,22 @@ document.addEventListener("keydown", e => {
   if(e.key === "Enter"){ e.preventDefault(); payTyped(TEAM.payEdit.repId); }
   else if(e.key === "Escape"){ e.preventDefault(); TEAM.payEdit = null; render(); }
 });
-document.addEventListener("keydown", e => {
-  if(e.key === "Enter" && e.target.id === "teamKey"){
-    const b = document.querySelector('[data-teamact="unlock"]');
-    if(b) b.click();
-  }
+/* the sign-in form: Enter in either box or the Unlock button submits it. It is
+   a real submit (not a click handler), so a password manager offers to save it. */
+function teamUnlock(){
+  const v = (($("#teamKey") || {}).value || "").trim();
+  if(!v) return;
+  const name = (($("#teamWho") || {}).value || "").trim().slice(0, 40);
+  if(name) localStorage.setItem(STORE_KEY + ":who", name);       // a label until the shared copy names the key
+  keyName("");
+  TEAM.key = v; TEAM.err = ""; localStorage.setItem("sna_coach_key", TEAM.key);
+  TEAM.rows = null; ASSIGN.rows = null; SCRIPTS.lib = null; SCRIPTS.err = ""; MONEY.entries = null; MONEY.err = ""; teamLoad();
+  syncResume();
+}
+document.addEventListener("submit", e => {
+  if(!e.target.closest("[data-teamform]")) return;
+  e.preventDefault();
+  teamUnlock();
 });
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -5001,9 +5016,10 @@ async function moneyLoad(force){
   MONEY.loading = false; render();
   if(MONEY.entries && TEAM.key && !TEAM.rows && !TEAM.loading) teamLoad();     // the payer picker lists the roster
 }
-/* The sheet said no. "bad key" is ambiguous — a mistyped key, or MONEY_KEY in
-   the SNA Money script not matching the coach key — so ask the SharpNinja
-   script, which checks the same key, before saying which it is. */
+/* The sheet said no. "bad key" is ambiguous — a mistyped key, or a key the
+   SNA Money script doesn't hold yet (its COACH_KEYS, or the old MONEY_KEY) —
+   so ask the SharpNinja script, which checks the same keys, before saying
+   which it is. */
 async function moneyRefused(out){
   if(out.error === "bad key"){
     const team = await teamCall({action:"getSettings"}).catch(() => null);
@@ -5014,12 +5030,12 @@ async function moneyRefused(out){
       return;
     }
     MONEY.err = team && team.ok
-      ? "The Money sheet doesn't accept the coach key. Alan: in the SNA Money Apps Script, Project Settings ▸ Script properties, MONEY_KEY has to match the coach key exactly."
+      ? "The Money sheet doesn't accept this coach key yet, though the roster does. Alan: SNA Money's Script properties need the same COACH_KEYS as the other scripts (coach_keys.py status shows which one differs)."
       : "The Money sheet didn't accept this key, and the roster feed couldn't be reached to check it. Try again in a minute.";
     return;
   }
   if(out.error === "key not set"){
-    MONEY.err = "The Money sheet is set up but has no key yet. Alan: in the SNA Money Apps Script, Project Settings ▸ Script properties ▸ add MONEY_KEY with the coach key.";
+    MONEY.err = "The Money sheet is set up but holds no coach key yet. Alan: SNA Money's Script properties need COACH_KEYS (coach_keys.py puts it on the clipboard).";
     return;
   }
   MONEY.err = "The Money sheet said: " + (out.error || "no reason given");
@@ -6966,10 +6982,24 @@ let LAST_SENT = "";   // the JSON the last push carried — how a rejected retry
 /* Who's editing — only ever used to label a change. This must never block or
    throw: it sits in the save path, and a browser that suppresses dialogs (or a
    person who hits Cancel) would otherwise kill the save outright. */
-function whoAmI(){ return (localStorage.getItem(STORE_KEY + ":who") || "").trim() || "someone"; }
+function whoAmI(){ return KEY_NAME || (localStorage.getItem(STORE_KEY + ":who") || "").trim() || "someone"; }
 
-/* Asking happens once at boot, well away from any save. */
+/* A coach's own key carries their name (2026-12-02), and the shared copy says it
+   on every coach read: that name labels this browser's edits and nobody is asked.
+   "" = the old shared key (no name), or not known yet. */
+var KEY_NAME = "", WHO_ASKED = false;   // var, not let: whoAmI() may run before this line is reached
+function keyName(name){
+  KEY_NAME = typeof name === "string" ? name.trim().slice(0, 40) : "";
+  if(KEY_NAME && localStorage.getItem(STORE_KEY + ":who") !== KEY_NAME) localStorage.setItem(STORE_KEY + ":who", KEY_NAME);
+}
+
+/* Asking happens once, after the first read of the shared copy and well away
+   from any save, and only in a browser on the old shared key with no name yet. */
 function askWho(force){
+  if(KEY_NAME){
+    if(force) toast("Your edits are labelled " + KEY_NAME + ": the name your coach key carries.");
+    return;
+  }
   if(!force && localStorage.getItem(STORE_KEY + ":who")) return;
   try{
     const w = (prompt("Who's using this hub? (so edits get labelled)\n\nType Alan or Ben:",
@@ -7005,6 +7035,8 @@ async function pull(quiet){
     if(!body.ok) throw new Error(body.error || "refused");
     if(SYNC_LOCKED){ SYNC_LOCKED = ""; dismissToast("sync"); }
     REMOTE = {rev:body.rev, by:body.by, updated:body.updated};
+    keyName(body.coach);                         // the name the key carries; "" for the old shared key
+    if(!WHO_ASKED){ WHO_ASKED = true; if(!KEY_NAME) askWho(); }
 
     if(body.rev > REV && body.data){
       /* someone else moved ahead of us */
@@ -8760,9 +8792,10 @@ pageIn();
 /* shared mode: pull once on load, then keep an eye on the shared copy */
 if(syncOn()){
   syncStatus("connecting…");
-  askWho();                                    // once, at boot — never from inside a save
+  /* who you are comes from your coach key on the first read (pull); a browser
+     on the old shared key with no name is asked once then, never inside a save */
   $("#saveLabel").style.cursor = "pointer";
-  $("#saveLabel").title = "Click to change the name your edits are labelled with";
+  $("#saveLabel").title = "Who your edits are labelled as (your coach key's name, once you use your own key)";
   $("#saveLabel").addEventListener("click", () => askWho(true));
   pull(true);
   setInterval(() => { if(document.visibilityState === "visible") pull(); }, SYNC.pollMs);

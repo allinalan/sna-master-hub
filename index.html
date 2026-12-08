@@ -166,6 +166,15 @@ header{background:linear-gradient(180deg,var(--shell-hi),var(--shell));color:var
 .btn.plain{background:none;color:var(--accent);padding-left:10px;padding-right:10px}
 .btn.plain:hover{background:var(--accent-soft);color:var(--accent-ink)}
 .btn[disabled]{opacity:.45;cursor:not-allowed}
+/* SNA tools menu in the header: links to every SNA page (2026-12-08) */
+.tools-menu{position:relative}
+.tools-menu>summary{list-style:none;cursor:pointer}
+.tools-menu>summary::-webkit-details-marker{display:none}
+.tools-pop{position:absolute;right:0;top:calc(100% + 6px);z-index:60;width:270px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:0 10px 28px rgba(0,0,0,.14);padding:6px;display:flex;flex-direction:column}
+.tools-pop a{display:block;padding:8px 10px;border-radius:7px;color:var(--ink);text-decoration:none;font-size:13px;font-weight:600;line-height:1.3}
+.tools-pop a span{display:block;font-size:12px;font-weight:500;opacity:.65;margin-top:2px}
+.tools-pop a:hover,.tools-pop a:focus-visible{background:var(--fill-hover)}
+.tools-pop i{display:block;font-style:normal;font-size:11.5px;opacity:.6;padding:6px 10px 4px;border-top:1px solid var(--line);margin-top:4px}
 .btn.sm{padding:7px 12px;font-size:12px;line-height:16px;border-radius:8px}
 a.btn{display:inline-block;text-decoration:none}
 header .btn{color:var(--shell-btn);background:var(--shell-fill)}
@@ -1342,6 +1351,15 @@ button:is(.ci,.sq):not(.na)::before{content:"";position:absolute;inset:-5px}
       <div class="status"><span class="dot" id="saveDot"></span><span id="saveLabel">seed data</span></div>
       <button class="btn" id="editBtn" title="Turn on click-to-edit for every field on this page">Edit</button>
       <button class="btn" id="syncBtn" title="Export or import the hub's data as JSON">Data</button>
+      <details class="tools-menu" id="toolsMenu">
+        <summary class="btn" title="Every Sharp Ninja Academy page in one place">SNA tools</summary>
+        <div class="tools-pop">
+          <a href="https://allinalan.github.io/sna-sale-promo/" target="_blank" rel="noopener">Sale Promo Planner<span>Mentees plan a sale promo, saved on their phone</span></a>
+          <a href="https://allinalan.github.io/sna-design-your-life/" target="_blank" rel="noopener">Design Your Life Worksheet<span>The hours budget, saved on their phone</span></a>
+          <a href="https://allinalan.github.io/sna-fall-goal-breakdown/" target="_blank" rel="noopener">Fall Goal Breakdown<span>The goal calculator</span></a>
+          <i>Mentee dashboards live on the Performance tab and each mentee's own link.</i>
+        </div>
+      </details>
     </div>
   </div>
 </header>
@@ -8824,5 +8842,9 @@ if(syncOn()){
   });
 }
 </script>
+<script>/* SNA tools menu: close on outside click or Escape */
+(function(){var m=document.getElementById('toolsMenu');if(!m)return;
+document.addEventListener('click',function(e){if(m.open&&!m.contains(e.target))m.open=false});
+document.addEventListener('keydown',function(e){if(e.key==='Escape'&&m.open){m.open=false;m.querySelector('summary').focus()}});})();</script>
 </body>
 </html>

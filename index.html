@@ -1356,8 +1356,7 @@ button:is(.ci,.sq):not(.na)::before{content:"";position:absolute;inset:-5px}
         <div class="tools-pop">
           <a href="https://allinalan.github.io/sna-sale-promo/" target="_blank" rel="noopener">Sale Promo Planner<span>Mentees plan a sale promo, saved on their phone</span></a>
           <a href="https://allinalan.github.io/sna-design-your-life/" target="_blank" rel="noopener">Design Your Life Worksheet<span>The hours budget, saved on their phone</span></a>
-          <a href="https://allinalan.github.io/sna-fall-goal-breakdown/" target="_blank" rel="noopener">Fall Goal Breakdown<span>The goal calculator</span></a>
-          <i>Mentee dashboards live on the Performance tab and each mentee's own link.</i>
+          <i>Mentee dashboards live on the Performance tab and each mentee's own link. The goal calculator is inside each dashboard.</i>
         </div>
       </details>
     </div>
@@ -3658,14 +3657,14 @@ function renderAssign(){
   }
   const c=assignCounts();
   html+=toolbar(`<div class="tb-filters">
-      ${seg("assignView",[{v:"board",l:"Board"},{v:"subs",l:"Submissions",t:"Everything turned in, by date"},{v:"catalog",l:"Catalog"}],UI.assignView)}
+      ${seg("assignView",[{v:"board",l:"Board"},{v:"subs",l:"Submissions",t:"Everything turned in, by date"}],UI.assignView)}
       <select class="btn sm" data-assigncamp style="padding:5px 8px">${assignCampaigns().map(x=>`<option${x===ASSIGN.campaign?" selected":""}>${esc(x)}</option>`).join("")}</select>
       ${seg("assignProg",[{v:"all",l:"All"},{v:"Dojo",l:"Dojo"},{v:"Path",l:"Path"},{v:"Masters",l:"Masters"}],UI.assignProg)}
       ${UI.assignView==="subs"?seg("assignSubSort",[{v:"new",l:"Newest first"},{v:"old",l:"Oldest first",t:"Work the queue in the order it came in"}],UI.assignSubSort)
         +seg("assignSubState",[{v:"all",l:"Any status"},{v:"waiting",l:"Waiting on you"},{v:"revise",l:"Waiting on them"},{v:"approved",l:"Approved"}],UI.assignSubState):""}
       ${UI.assignView!=="catalog"?`<button class="btn ${UI.assignFormer?"on":""}" data-assignact="former">Show former</button>`:""}
     </div>
-    <div class="tb-actions"><button class="btn" data-assignact="reload" title="Re-pull from the sheet">Refresh</button>${exportButtons("assignBoard","Assignments")}</div>`);
+    <div class="tb-actions"><button class="btn" data-assignact="reload" title="Re-pull from the sheet">Refresh</button>${menuButton("⋯", `<button data-seg="assignView" data-val="catalog">Catalog (edit the assignment list)</button>`, "btn", `aria-label="More"`)}${exportButtons("assignBoard","Assignments")}</div>`);
   html+=`<div id="assignBoard" class="export-frame">`;
   html+=printHead("Assignments · "+ASSIGN.campaign,`${c.waiting} from the ${ASSIGN_REQUIRED} waiting on a coach · printed ${fmtFull(todayISO())}`);
   html+=`<div class="stats">${statBox("Waiting on you",c.waiting,`${ASSIGN_REQUIRED} only · `+(c.waiting?"open a cell to review":"inbox clear"),c.waiting>0)}${statBox("Overdue",c.late,`${ASSIGN_REQUIRED} only · not turned in, past due`,c.late>0)}${statBox("Submitted this week",c.week,"")}${statBox("Approved",c.approved,ASSIGN.campaign)}</div>`;

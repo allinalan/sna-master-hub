@@ -563,17 +563,16 @@ reaches Google. It refuses to start if it can't switch all three off.
 ## Weekly check-ins
 
 Weeks are Vector weeks, **Tuesday to Monday**, headed with their dates ("Wk 1 · 9/1–9/7").
-A week belongs to the campaign its **Friday** (the week's middle day) falls in
-(Spring Jan–Apr · Summer May–Aug · Fall Sep–Dec), so the week that straddles a campaign
-boundary shows up on exactly one board: Fall 2026 opens with Wk 1 = 9/1–9/7 and runs 17
-weeks to 12/22–12/28. If Vector ever counts a boundary week differently, `weekCampaign()`
-in `index.html` is the one place that decides. A month band runs across the top of the board.
-Vector months aren't calendar months: each month of a campaign is **four weeks** and the
-campaign's last month takes what's left, so Fall is Sep · Wk 1–4, Oct · Wk 5–8, Nov · Wk 9–12,
-Dec · Wk 13–17 (Wk 13 starts 11/24 but counts as December). A heavier rule marks where each
-month starts and alternate months are faintly shaded. `MONTH_SPLIT` in `index.html` holds the
-split per campaign length; an 18-week campaign currently gives its last month six weeks —
-change that line if the Vector calendar says otherwise. The current week's column is
+A week belongs to the campaign its **Tuesday** is in, and a campaign starts on the first Tuesday on
+or after Jan 1, Apr 25 or Sep 1, the mentee contract's words (Alan, 2026-12-24), so every week is on
+exactly one board: Fall 2026 opens with Wk 1 = 9/1–9/7 and runs 18 weeks to 12/29–1/4, and Spring
+opens on 1/5. `CAMPAIGN_RULE` in `index.html` is the one place that decides; the dashboard, the Apps
+Script and the Mac jobs keep the same rule (`tests/campaign-rule.test.js` pins it). A month band runs
+across the top of the board. Vector months aren't calendar months: each month of a campaign is **four
+weeks** and the campaign's last month takes what's left, so Fall is Sep · Wk 1–4, Oct · Wk 5–8, Nov ·
+Wk 9–12, Dec · Wk 13–18 (Wk 13 starts 11/24 but counts as December). A heavier rule marks where each
+month starts and alternate months are faintly shaded. The Money tab counts by calendar thirds instead
+(a payment on Jan 2 is Spring's). The current week's column is
 highlighted; a past week left blank gets a dashed outline so an unrecorded check-in is easy to spot.
 
 The stat strip counts what's on screen after filters: this week's tally, how many squares

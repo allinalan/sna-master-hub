@@ -2990,26 +2990,43 @@ const CI_STATES = {
 const CI_ORDER = ["yes", "one", "text", "no", "off"];
 const CI_DONE  = new Set(["yes", "one", "text"]);      // all three count as "checked in"
 
+/*CAMPAIGN_RULE_BEGIN*/
+/* Campaigns: one rule for every SNA system (Alan, 2026-12-24). A campaign starts on the
+   first Tuesday on or after Jan 1 (Spring), Apr 25 (Summer) or Sep 1 (Fall), the mentee
+   contract's words, and a day belongs to the last campaign that has started: Dec 29 2026 –
+   Jan 4 2027 is Fall's week 18 and Spring starts Jan 5. 17 weeks each (Alan, 2026-08-24)
+   unless named in CAMPAIGN_LONG. The same block is in the dashboard and the hub; the Apps
+   Script (SharpNinja-Setup.gs) and the Mac jobs (sna_checkin.py) keep the same rule in the
+   sharpninja repo: change the four together. */
+const CAMPAIGN_LONG={"Fall 2026":18};
+const CAMPAIGN_STARTS=[["Fall",8,1],["Summer",3,25],["Spring",0,1]];   // newest first
+const campaignLength=c=>CAMPAIGN_LONG[String(c).trim()]||17;
+/* the Tuesday a campaign starts, or null when that is not a campaign's name */
+function campaignStartOf(c){
+  const a=String(c).trim().split(" "),s=CAMPAIGN_STARTS.find(x=>x[0]===a[0]);
+  if(!s||!/^\d{4}$/.test(a[1]||""))return null;
+  const d=new Date(+a[1],s[1],s[2]);
+  while(d.getDay()!==2)d.setDate(d.getDate()+1);
+  return d;
+}
+function campaignOn(day){
+  if(isNaN(day))return "";                              // no date, no campaign
+  for(let y=day.getFullYear();;y--)for(const [s] of CAMPAIGN_STARTS)if(campaignStartOf(s+" "+y)<=day)return s+" "+y;
+}
+/*CAMPAIGN_RULE_END*/
 /* ── weeks are Vector weeks: Tuesday through Monday. A week is keyed by its
-   Tuesday and belongs to the campaign its Friday (the week's middle day)
-   falls in, so the week straddling a campaign boundary lands on exactly one
-   board. Fall 2026 therefore opens with Wk 1 = 9/1–9/7, and a campaign whose
-   1st lands late in a week starts the following Tuesday. ── */
+   Tuesday and belongs to the campaign that Tuesday is in, so it lands on
+   exactly one board: Fall 2026 runs Wk 1 = 9/1–9/7 to Wk 18 = 12/29–1/4. ── */
 const isoOf = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 function weekStartOf(d){                      // the Tuesday on or before d
   const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   x.setDate(x.getDate() - ((x.getDay() + 5) % 7));
   return x;
 }
-function campaignLabelOf(d){ const m = d.getMonth(); return (m <= 3 ? "Spring" : m <= 7 ? "Summer" : "Fall") + " " + d.getFullYear(); }
-function weekCampaign(tueISO){ const t = parseDate(tueISO); t.setDate(t.getDate() + 3); return campaignLabelOf(t); }
+function weekCampaign(tueISO){ return campaignOn(parseDate(tueISO)); }
 function campaignWeeks(label){
-  const [season, y] = String(label).split(" ");
-  const first = {Spring:0, Summer:4, Fall:8}[season], yr = Number(y);
-  if(first === undefined || !yr) return [];
-  const d = weekStartOf(new Date(yr, first, 1));
-  if(weekCampaign(isoOf(d)) !== label) d.setDate(d.getDate() + 7);   // that week belongs to the campaign before
-  const out = [];
+  const d = campaignStartOf(label), out = [];
+  if(!d) return out;
   while(weekCampaign(isoOf(d)) === label){ out.push(isoOf(d)); d.setDate(d.getDate() + 7); }
   return out;
 }
@@ -3022,14 +3039,12 @@ function weekLabel(camp, tueISO){ const i = campaignWeeks(camp).indexOf(tueISO);
 
 /* ── Vector months aren't calendar months. Each month of a campaign is four
    weeks and the campaign's last month takes whatever is left, so Fall 2026
-   runs Sep · Wk 1–4, Oct · Wk 5–8, Nov · Wk 9–12, Dec · Wk 13–17 — even
-   though Wk 13 starts on 11/24. MONTH_SPLIT is the one place to change that
-   if the Vector calendar ever counts an 18-week campaign differently. ── */
+   runs Sep · Wk 1–4, Oct · Wk 5–8, Nov · Wk 9–12, Dec · Wk 13–18 — even
+   though Wk 13 starts on 11/24. ── */
 const SEASON_MONTHS = {Spring:["January","February","March","April"], Summer:["May","June","July","August"], Fall:["September","October","November","December"]};
-const MONTH_SPLIT = {17:[4,4,4,5], 18:[4,4,4,6]};
 function campaignMonths(label){
   const weeks = campaignWeeks(label), names = SEASON_MONTHS[String(label).split(" ")[0]] || [];
-  const split = MONTH_SPLIT[weeks.length] || [4, 4, 4, weeks.length - 12];
+  const split = [4, 4, 4, weeks.length - 12];
   const out = []; let at = 0;
   names.forEach((name, m) => {
     const n = m === names.length - 1 ? weeks.length - at : Math.max(0, split[m]);
@@ -3561,7 +3576,7 @@ document.addEventListener("submit", e => {
    Everything round-trips through the SharpNinja web app (TEAM_API).
    ═══════════════════════════════════════════════════════════════════════════ */
 const ASSIGN={rows:null,loading:false,err:"",loadedAt:0,campaign:"",open:null,showArchived:false,editing:null,busy:false};
-function currentCampaignLabel(){const d=new Date(),m=d.getMonth();return (m<=3?"Spring":m<=7?"Summer":"Fall")+" "+d.getFullYear();}
+function currentCampaignLabel(){return campaignOn(new Date());}
 const campKeyHub=c=>{const a=String(c).split(" ");return (+a[1]||0)*3+({Spring:0,Summer:1,Fall:2}[a[0]]??0);};
 async function assignLoad(force){
   if(ASSIGN.loading||!TEAM.key)return;
@@ -4759,7 +4774,7 @@ function mShares(e){
   return {Ben:ben, Alan:c - ben};
 }
 
-/* Campaigns are calendar thirds, like the hub's campaignLabelOf(). */
+/* Money is counted by calendar thirds (a payment on Jan 2 is Spring's), not by the weeks the boards use. */
 function mCampaignOf(iso){
   const m = Number(String(iso).slice(5, 7));
   return (m <= 4 ? "Spring" : m <= 8 ? "Summer" : "Fall") + " " + String(iso).slice(0, 4);

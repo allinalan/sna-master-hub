@@ -627,6 +627,18 @@ async function frozenNames(){
           opened.at === half.at && opened.open === half.cell, {half, opened});
   });
 
+  /* The Catalog moved off the main switch into the ⋯ menu (Alan, 2026-12-12: assignments are made by telling Claude) */
+  await onPage("#assign", {width: 1280, ready: "#view .toolbar"}, async page => {
+    await page.evaluate(dozenAssignments, true);
+    await page.waitForSelector("#view .toolbar");
+    check("Assignments: the Catalog is off the main Board / Submissions switch",
+          !(await page.$('#view .seg [data-val="catalog"]')));
+    await page.click('#view [aria-label="More"]');
+    await page.click('#menuPop .mi[data-seg="assignView"]');
+    await page.waitForFunction(() => UI.assignView === "catalog");
+    check("…and the ⋯ menu still opens it", await page.evaluate(() => UI.assignView === "catalog"));
+  });
+
   await onPage("#assign", {width: 600, ready: "#view .toolbar"}, async page => {
     await page.evaluate(dozenAssignments, true);
     await page.waitForSelector(ready);
